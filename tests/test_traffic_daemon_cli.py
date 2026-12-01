@@ -6,6 +6,8 @@ import json
 import runpy
 import socket
 import sys
+import threading
+import time
 import types
 
 import pytest
@@ -107,22 +109,35 @@ class TestDaemon:
         assert ledger.entries[0].claim.kind == "traffic_session"
         assert ledger.entries[0].claim.payload["requests"] == 0
 
-    def test_run_waits_until_the_stop_file_appears(self, tmp_path, monkeypatch):
+    def test_run_waits_until_the_stop_file_appears(self, tmp_path):
         watch_dir(tmp_path).mkdir(parents=True)
+        result: dict[str, int] = {}
 
-        def sleep(_seconds):
+        def target() -> None:
+            result["code"] = daemon.run(
+                tmp_path,
+                port=0,
+                ledger_path=tmp_path / "ledger.jsonl",
+                enforcement=False,
+                session_id="s-1",
+                started_at="t",
+            )
+
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 10
+            while (load_state(tmp_path) or {}).get("running") is not True:
+                assert time.monotonic() < deadline, "daemon never reported running"
+                time.sleep(0.02)
+            # Let the wait loop take at least one pass before stopping it; the
+            # loop sleeps 0.1s between stop-file checks.
+            time.sleep(0.2)
             stop_path(tmp_path).write_text("stop", encoding="utf-8")
-
-        monkeypatch.setattr(daemon.time, "sleep", sleep)
-        code = daemon.run(
-            tmp_path,
-            port=0,
-            ledger_path=tmp_path / "ledger.jsonl",
-            enforcement=False,
-            session_id="s-1",
-            started_at="t",
-        )
-        assert code == 0
+        finally:
+            thread.join(timeout=10)
+        assert not thread.is_alive()
+        assert result["code"] == 0
         assert load_state(tmp_path)["running"] is False
         assert not stop_path(tmp_path).exists()
 
