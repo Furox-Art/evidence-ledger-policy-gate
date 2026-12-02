@@ -9,6 +9,7 @@ import pytest
 
 from nomosguard import ledger_wal as wal
 from nomosguard.ledger import Claim, EvidenceLedger, wal_path_for
+from nomosguard.ledger_lock import append_locked
 
 
 def _ledger(n: int = 2) -> EvidenceLedger:
@@ -229,3 +230,49 @@ def test_spoofed_wal_sequence_cannot_suppress_a_real_append(
     with pytest.raises(wal.WalError):
         wal.write_wal(target, _ledger(1).entries)
     assert forged_path.read_bytes() == snapshot
+
+
+def test_pending_wal_entry_blocks_new_append_instead_of_being_overwritten(
+    tmp_path: Path,
+) -> None:
+    # Crash simulation: seq 1 is durably in the WAL, but its claim never
+    # reached the main file. A new append must refuse — writing a different
+    # seq 1 would overwrite the pending record and silently lose evidence.
+    path = tmp_path / "ledger.jsonl"
+    pending_claim = _ledger(1).entries
+    assert wal.write_wal(path, pending_claim) == 1
+    assert not path.is_file()
+    wal_snapshot = wal_path_for(path).read_bytes()
+
+    with pytest.raises(wal.WalError, match="different entry at seq"):
+        append_locked(
+            path,
+            Claim("tool_call", {"agent": "agent-1", "tool": "write", "target": "db"}, "new observation"),
+        )
+
+    assert not path.is_file()
+    assert wal_path_for(path).read_bytes() == wal_snapshot
+    recovered = wal.recover(path)
+    assert [entry.claim for entry in recovered.pending] == [pending_claim[0].claim]
+
+
+def test_recover_refuses_wal_record_whose_seq_is_taken_by_other_content(
+    tmp_path: Path,
+) -> None:
+    # Main holds a DIFFERENT entry at seq 1 than the WAL's record. Treating
+    # the WAL row as "already applied" by sequence alone would let
+    # checkpoint truncate a record the main file never received.
+    path = tmp_path / "ledger.jsonl"
+    wal_claim = _ledger(1).entries
+    assert wal.write_wal(path, wal_claim) == 1
+    wal_snapshot = wal_path_for(path).read_bytes()
+
+    other = EvidenceLedger()
+    other.append(
+        Claim("tool_call", {"agent": "intruder", "tool": "write", "target": "db"}, "other evidence")
+    )
+    other.save(path)
+
+    with pytest.raises(wal.WalError, match="diverge"):
+        wal.recover(path)
+    assert wal_path_for(path).read_bytes() == wal_snapshot
