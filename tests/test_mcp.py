@@ -384,6 +384,55 @@ class TestSharedLedgerFreshness:
             assert s1.explain()["decision"] == "BLOCK"
             assert any("exposes" in f for f in s1.derive_paths()["derived_facts"])
 
+    def test_shared_file_vanishing_denies_decide_derive_and_explain(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "ledger.jsonl"
+            s = NomosGuardSession(
+                rules=default_rules(),
+                policy_rules=default_policy_rules(),
+                ledger_path=path,
+                create_if_missing=True,
+            )
+            s.assert_claim(
+                "tool_call", {"agent": "a1", "tool": "read", "target": "docs"}, "log 1"
+            )
+            path.unlink()
+
+            decision = s.decide()
+            assert decision["decision"] == "BLOCK"
+            assert decision["denied"] is True
+            assert "ledger reload failed" in decision["reason"]
+
+            derived = s.derive_paths()
+            assert derived["denied"] is True
+            assert derived["derived_facts"] == []
+            assert "ledger reload failed" in derived["reason"]
+
+            summary = s.explain()
+            assert summary["denied"] is True
+            assert summary["decision"] == "BLOCK"
+            assert summary["summary"].startswith("Ledger: refused")
+
+    def test_empty_unpersisted_ledger_path_refreshes_cleanly(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "ledger.jsonl"
+            s = NomosGuardSession(
+                rules=default_rules(),
+                policy_rules=default_policy_rules(),
+                ledger_path=path,
+                create_if_missing=True,
+            )
+            assert not path.exists()
+            decision = s.decide()
+            assert decision["decision"] == "BLOCK"
+            assert "fail-closed" in decision["reason"]
+
     def test_assert_claim_reports_the_persisted_seq_and_hash(self):
         import tempfile
         from pathlib import Path
