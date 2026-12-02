@@ -47,6 +47,19 @@ class TestParseToolcallLine:
         with pytest.raises(IngestError, match="field 'args' must be an object"):
             parse_toolcall_line('{"agent": "a", "tool": "t", "args": "nope"}', 1)
 
+    def test_duplicate_keys_rejected(self):
+        # Plain json.loads silently keeps the last value: a line that says
+        # two different agents would ingest as one of them, unverifiably.
+        with pytest.raises(IngestError, match="duplicate JSON object key"):
+            parse_toolcall_line('{"agent": "a", "agent": "b", "tool": "t"}', 1)
+
+    def test_nan_constant_rejected(self):
+        # NaN is not JSON; the ledger's finite-JSON rule refused it, but only
+        # AFTER this parser accepted the line — crashing the whole ingest
+        # (UnevidencedClaimError) instead of rejecting line by line.
+        with pytest.raises(IngestError, match="not valid JSON"):
+            parse_toolcall_line('{"agent": "a", "tool": "t", "args": {"n": NaN}}', 1)
+
 
 class TestLineHash:
     def test_hash_is_deterministic(self):
@@ -103,6 +116,19 @@ class TestIngestFile:
             assert len(result.rejected) == 2
             assert result.rejected[0]["line"] == 2
             assert result.rejected[1]["line"] == 3
+
+    def test_nan_line_rejected_without_crashing_the_batch(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write(
+                Path(td),
+                '{"agent": "a", "tool": "t", "args": {"n": NaN}}\n'
+                '{"agent": "b", "tool": "u"}\n',
+            )
+            ledger = EvidenceLedger()
+            result = ingest_toolcall_jsonl(ledger, path)
+            assert result.accepted == 1
+            assert result.rejected[0]["line"] == 1
+            assert "not valid JSON" in result.rejected[0]["reason"]
 
     def test_blank_lines_skipped(self):
         with tempfile.TemporaryDirectory() as td:
