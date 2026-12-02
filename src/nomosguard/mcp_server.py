@@ -29,6 +29,7 @@ from .gate import Decision, GateDenied, PolicyGate, PolicyRule
 from .ledger import (
     Claim,
     EvidenceLedger,
+    LedgerEntry,
     LedgerFileError,
     LedgerLoadReport,
     UnevidencedClaimError,
@@ -175,7 +176,7 @@ class NomosGuardSession:
         self.rules = list(rules) if rules else []
         self.policy_rules = list(policy_rules) if policy_rules else []
 
-    def _append_persisted(self, claim: Claim) -> None:
+    def _append_persisted(self, claim: Claim) -> LedgerEntry | None:
         """Append one accepted claim to the on-disk ledger, writer-serialized.
 
         This replaces a full-file ``save()`` that rewrote the whole ledger from
@@ -187,15 +188,56 @@ class NomosGuardSession:
         and writes the WAL, so concurrent sessions interleave instead of
         overwrite. Called per claim (not once per batch) so an ingest that
         dies halfway leaves what it already accepted on disk.
+
+        Returns the entry as persisted (None when the ledger is memory-only):
+        under concurrent writers its seq can differ from the session's stale
+        snapshot, so the returned entry — not an in-memory append — is the
+        authoritative seq/hash pair.
+        """
+        if self.ledger_path is None:
+            return None
+        return append_locked(self.ledger_path, claim, wal=True)
+
+    def _append_claim(self, claim: Claim) -> LedgerEntry:
+        """Append one accepted claim: disk first, then re-read the file.
+
+        With a ledger path the disk write is authoritative and the memory is
+        reloaded from it, so this session also sees whatever other writers
+        recorded since its last load. Without a path the ledger is
+        memory-only and the append stays local.
+        """
+        entry = self._append_persisted(claim)
+        if entry is not None:
+            self._refresh_ledger()
+            return entry
+        return self.ledger.append(claim)
+
+    def _refresh_ledger(self) -> None:
+        """Re-read the shared ledger file so reads run over the disk state.
+
+        Two sessions can share one ledger path; each holds the in-memory copy
+        from its own last load. Deciding over a stale copy ignores evidence
+        another writer already recorded — an ALLOW on facts the file no
+        longer supports, which is exactly what the fail-closed gate must not
+        do. Called before every read/decide path and after every append.
         """
         if self.ledger_path is None:
             return
-        append_locked(self.ledger_path, claim, wal=True)
+        if not self.ledger_path.is_file():
+            if self.ledger.entries:
+                raise LedgerFileError(
+                    f"ledger file disappeared: {self.ledger_path} — refusing "
+                    "to read over an in-memory copy the disk no longer holds"
+                )
+            return
+        report = LedgerLoadReport(entries=[], header={})
+        self.ledger = EvidenceLedger.load(self.ledger_path, report=report)
+        self.load_report = report
 
     # -- the fail-closed gate result ------------------------------------------
 
     def _gate_result(
-        self, fallback: str | Decision = Decision.BLOCK
+        self, fallback: str | Decision = Decision.BLOCK, *, refresh: bool = True
     ) -> dict[str, Any]:
         """Run engine + gate and ALWAYS return a GateResult dict.
 
@@ -208,7 +250,16 @@ class NomosGuardSession:
         The chain stays empty and `ledger_verified` still reports the real
         chain state, so the caller can see WHY it was denied rather than
         being handed a bare exception.
+
+        Unless `refresh` is False (the caller just refreshed), the ledger
+        file is re-read first; a reload failure is a denial, never a
+        decision over memory the disk may contradict.
         """
+        if refresh:
+            try:
+                self._refresh_ledger()
+            except (LedgerFileError, OSError) as exc:
+                return self._denied(f"ledger reload failed: {exc}")
         try:
             engine = RuleEngine(rules=self.rules)
         except RuleDefinitionError as exc:
@@ -295,8 +346,7 @@ class NomosGuardSession:
                 claim = self._validated_claim(raw)
                 # Persist per claim, not per batch: a malformed entry later in
                 # the list must not discard the ones already accepted.
-                self._append_persisted(claim)
-                self.ledger.append(claim)
+                self._append_claim(claim)
                 accepted += 1
             except UnevidencedClaimError as exc:
                 rejected.append({"index": i, "reason": str(exc)})
@@ -324,8 +374,7 @@ class NomosGuardSession:
             claim = self._validated_claim(
                 {"kind": kind, "payload": payload, "evidence": evidence}
             )
-            self._append_persisted(claim)
-            entry = self.ledger.append(claim)
+            entry = self._append_claim(claim)
         except UnevidencedClaimError as exc:
             return {"accepted": False, "reason": str(exc)}
         except (LedgerFileError, WalError, OSError) as exc:
@@ -344,6 +393,18 @@ class NomosGuardSession:
         derived facts, the reason included) rather than an exception at
         the SDK caller.
         """
+        try:
+            self._refresh_ledger()
+        except (LedgerFileError, OSError) as exc:
+            return {
+                "derived_facts": [],
+                "rules_fired": {},
+                "trace": [],
+                "unknown_claim_kinds": {},
+                "ledger_verified": self.ledger.verify()[0],
+                "denied": True,
+                "reason": f"ledger reload failed: {exc}",
+            }
         try:
             engine = RuleEngine(rules=self.rules)
         except RuleDefinitionError as exc:
@@ -394,8 +455,18 @@ class NomosGuardSession:
         ledger and derivation trace; an LLM at the explanation edge may
         reword it, but the facts cited cannot be changed.
         """
+        try:
+            self._refresh_ledger()
+        except (LedgerFileError, OSError) as exc:
+            return {
+                "summary": f"Ledger: refused — reload failed ({exc})",
+                "ledger_verified": self.ledger.verify()[0],
+                "decision": Decision.BLOCK.value,
+                "denied": True,
+                "reason": f"ledger reload failed: {exc}",
+            }
         ok, detail = self.ledger.verify()
-        decision = self._gate_result(Decision.BLOCK)
+        decision = self._gate_result(Decision.BLOCK, refresh=False)
         try:
             engine = RuleEngine(rules=self.rules)
         except RuleDefinitionError:
@@ -457,7 +528,12 @@ class NomosGuardSession:
           isolated in a declared metadata block, and a digest over the
           chain-relevant content, so a reviewer can re-verify the export
           from scratch in a fresh process.
+
+        The file is re-read first: an export of a stale in-memory copy
+        would omit evidence other writers recorded. A reload failure
+        raises `LedgerFileError` rather than exporting the stale copy.
         """
+        self._refresh_ledger()
         ok, detail = self.ledger.verify()
         bundle = export_bundle(self.ledger)
         return {

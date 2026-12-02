@@ -327,6 +327,123 @@ class TestSessionPersistence:
                 pass
 
 
+class TestSharedLedgerFreshness:
+    """Two sessions sharing one file: reads must run over the disk state.
+
+    Each session holds an in-memory copy from its own last load. Deciding
+    over that stale copy ignored evidence another writer had already
+    recorded — an ALLOW where a fresh reader of the same file returned
+    BLOCK — and `assert_claim` reported a seq/hash pair that did not name
+    the entry it had just persisted.
+    """
+
+    def _traffic_session(self, path, *, create: bool = False) -> NomosGuardSession:
+        from nomosguard.constants import (
+            tool_call_gate_rules,
+            tool_call_rules,
+            traffic_gate_rules,
+            traffic_rules,
+        )
+
+        return NomosGuardSession(
+            rules=traffic_rules() + tool_call_rules(),
+            policy_rules=traffic_gate_rules(enforcement=True) + tool_call_gate_rules(),
+            ledger_path=path,
+            create_if_missing=create,
+        )
+
+    def test_stale_session_decides_like_a_fresh_reader(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "ledger.jsonl"
+            s1 = self._traffic_session(path, create=True)
+            s1.assert_claim(
+                "traffic_request",
+                {"host": "api.model", "class": "prompt", "method": "POST", "path": "/v1"},
+                "proxy log: prompt request",
+            )
+            assert s1.decide()["decision"] == "ALLOW"
+
+            # A second session records a vulnerability + tool call that
+            # together derive an exposure. The first session's in-memory
+            # copy predates both claims.
+            s2 = self._traffic_session(path)
+            s2.assert_claim(
+                "vulnerability", {"component": "docs", "cve": "CVE-X"}, "NVD record"
+            )
+            s2.assert_claim(
+                "tool_call", {"agent": "a1", "tool": "read", "target": "docs"}, "audit log"
+            )
+            fresh = s2.decide()
+            assert fresh["decision"] == "BLOCK"
+
+            stale = s1.decide()
+            assert stale["decision"] == fresh["decision"]
+            assert s1.explain()["decision"] == "BLOCK"
+            assert any("exposes" in f for f in s1.derive_paths()["derived_facts"])
+
+    def test_assert_claim_reports_the_persisted_seq_and_hash(self):
+        import tempfile
+        from pathlib import Path
+
+        from nomosguard.ledger import EvidenceLedger
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "ledger.jsonl"
+            s1 = NomosGuardSession(
+                rules=default_rules(),
+                policy_rules=default_policy_rules(),
+                ledger_path=path,
+                create_if_missing=True,
+            )
+            s1.assert_claim(
+                "tool_call", {"agent": "a1", "tool": "read", "target": "docs"}, "log 1"
+            )
+            s2 = NomosGuardSession(
+                rules=default_rules(), policy_rules=default_policy_rules(), ledger_path=path
+            )
+            s2.assert_claim(
+                "vulnerability", {"component": "docs", "cve": "CVE-X"}, "NVD record"
+            )
+
+            # The stale session appends a third claim. Its snapshot would
+            # number it seq 2 — but the disk entry at seq 2 is the other
+            # session's vulnerability claim, already persisted.
+            r = s1.assert_claim(
+                "tool_call", {"agent": "a1", "tool": "read", "target": "docs"}, "log 2"
+            )
+            assert r["seq"] == 3
+            disk_entries = EvidenceLedger.load(path).entries
+            assert disk_entries[r["seq"] - 1].entry_hash == r["entry_hash"]
+            assert len(s1.ledger.entries) == len(disk_entries) == 3
+
+    def test_export_includes_entries_written_by_other_sessions(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "ledger.jsonl"
+            s1 = NomosGuardSession(
+                rules=default_rules(),
+                policy_rules=default_policy_rules(),
+                ledger_path=path,
+                create_if_missing=True,
+            )
+            s1.assert_claim(
+                "tool_call", {"agent": "a1", "tool": "read", "target": "docs"}, "log 1"
+            )
+            s2 = NomosGuardSession(
+                rules=default_rules(), policy_rules=default_policy_rules(), ledger_path=path
+            )
+            s2.assert_claim(
+                "vulnerability", {"component": "docs", "cve": "CVE-X"}, "NVD record"
+            )
+            exported = s1.export_ledger()
+            assert len(exported["entries"]) == 2
+
+
 class TestLedgerPathFailClosed:
     """A configured ledger path is loaded, or the session refuses to start.
 
