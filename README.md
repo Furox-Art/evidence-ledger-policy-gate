@@ -1,5 +1,8 @@
 # Evidence Ledger Policy Gate (NomosGuard)
 
+[![npm version](https://img.shields.io/npm/v/evidence-ledger-policy-gate.svg)](https://www.npmjs.com/package/evidence-ledger-policy-gate)
+[![PyPI](https://img.shields.io/pypi/v/evidence-ledger-policy-gate.svg)](https://pypi.org/project/evidence-ledger-policy-gate/)
+
 The PyPI distribution is `evidence-ledger-policy-gate`; the CLI command remains `nomosguard`. The legacy `nomosguard` PyPI project is no longer updated.
 
 **LLM produces evidence. Deterministic machinery decides.**
