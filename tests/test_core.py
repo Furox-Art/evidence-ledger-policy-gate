@@ -228,6 +228,25 @@ class TestPolicyGate:
         assert result["policy_rule"] == "block_exposure"
         assert len(result["chain"]) >= 1
 
+    def test_chain_does_not_borrow_steps_from_longer_facts(self):
+        # "x -reaches-> y" is a substring of "x -reaches-> yz": a containment
+        # check pulled the unrelated yz derivation into y's audit chain.
+        engine = RuleEngine(
+            rules=[
+                Rule(
+                    name="reaches_base",
+                    body=(Pattern("?f", "operates_on", "?t"),),
+                    head=Pattern("?f", "reaches", "?t"),
+                )
+            ]
+        )
+        engine.add_fact(Fact("x", "operates_on", "y"))
+        engine.add_fact(Fact("x", "operates_on", "yz"))
+        engine.derive()
+        fact_y = next(f for f in engine.facts if f.key == ("x", "reaches", "y"))
+        chain = PolicyGate._build_chain(fact_y, engine)
+        assert not any("yz" in step for step in chain), chain
+
 
 class TestEndToEnd:
     def test_demo_scenario(self):

@@ -239,6 +239,9 @@ class PolicyGate:
         """Trace a derived fact back through the derivation steps."""
         chain = [f"derived: {fact.subject} -{fact.relation}-> {fact.object}"]
         for step in engine.derivation_trace:
-            if str(fact) in step["derived"]:
+            # Exact match: a substring check pulled in steps for facts whose
+            # rendering merely CONTAINS this one ("x -reaches-> y" inside
+            # "x -reaches-> yz"), misattributing evidence in the audit chain.
+            if str(fact) == step["derived"]:
                 chain.append(f"  rule {step['rule']}: matched {step['matched_on']}")
         return chain
