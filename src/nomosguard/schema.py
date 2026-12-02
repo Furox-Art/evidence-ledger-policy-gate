@@ -33,9 +33,10 @@ that the refusal is legible and uniform.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable
 from typing import Any
+
+from .ledger import _strict_loads
 
 
 class SchemaError(ValueError):
@@ -93,10 +94,16 @@ def msg_not_object(location: str, value: Any) -> str:
 # -- the record shape ---------------------------------------------------------
 
 def parse_json_record(text: str, location: str, *, error: type[ValueError] = SchemaError) -> dict[str, Any]:
-    """Parse one JSON object, with the contract's messages for failures."""
+    """Parse one JSON object, with the contract's messages for failures.
+
+    Uses the ledger's strict parser: duplicate keys (last-wins would let a
+    policy silently change its own decision), non-finite numbers and
+    non-standard constants are refused with the same message shape as a
+    syntax error, not accepted as plain `json.loads` would.
+    """
     try:
-        record = json.loads(text)
-    except json.JSONDecodeError as exc:
+        record = _strict_loads(text)
+    except ValueError as exc:  # JSONDecodeError and the strictness refusals
         raise error(msg_not_json(location, exc)) from exc
     if not isinstance(record, dict):
         raise error(msg_not_object(location, record))

@@ -133,9 +133,13 @@ def write_wal(
 
     # Also skip anything the WAL already holds — during replay the main
     # file has not been rewritten yet, so the main-file check alone would
-    # re-WAL an entry that is already durably recorded.
+    # re-WAL an entry that is already durably recorded. The skip is keyed
+    # on the entry hash, not the sequence number alone: a WAL record at
+    # the same seq with DIFFERENT content is a pending entry the main
+    # file never got, and treating it as "already recorded" would let the
+    # new entry overwrite that sequence and lose the pending evidence.
     wal_path = _wal_path(ledger_path)
-    wal_seqs: set[int] = set()
+    wal_hashes: dict[int, str] = {}
     if wal_path.is_file():
         # Only a hash- and claim-verified WAL can suppress an append.
         # A naked sequence field, or boolean true (equal to integer one),
@@ -143,16 +147,24 @@ def write_wal(
         recovered = recover(ledger_path)
         if recovered.dropped:
             raise WalError("torn WAL tail: recover before appending new evidence")
-        wal_seqs = {entry.seq for entry in recovered.pending}
+        wal_hashes = {entry.seq: entry.entry_hash for entry in recovered.pending}
 
     written = 0
     for entry in entries:
         if entry.seq <= max_main_seq:
             continue  # already in the main file: not a new entry
-        if entry.seq in wal_seqs:
+        recorded = wal_hashes.get(entry.seq)
+        if recorded is not None:
+            if recorded != entry.entry_hash:
+                raise WalError(
+                    f"WAL already holds a different entry at seq {entry.seq} — "
+                    "recover the pending WAL entries before appending new "
+                    "evidence (writing this entry would overwrite that seq in "
+                    "the chain and lose the pending record)"
+                )
             continue  # already durably recorded in the WAL: not new
         _durable_append(wal_path, json.dumps(entry.to_dict(), sort_keys=True))
-        wal_seqs.add(entry.seq)
+        wal_hashes[entry.seq] = entry.entry_hash
         written += 1
     return written
 
@@ -202,10 +214,11 @@ def recover(ledger_path: str | Path) -> WalRecovery:
     # What does the main file already hold?
     if ledger_path.is_file():
         main = EvidenceLedger.load(ledger_path)
-        main_seqs = {e.seq for e in main.entries}
+        main_entries = main.entries
         head_hash = main.head_hash
-        max_main_seq = max(main_seqs) if main_seqs else 0
+        max_main_seq = len(main_entries)
     else:
+        main_entries = ()
         head_hash = ""
         max_main_seq = 0
 
@@ -260,7 +273,7 @@ def recover(ledger_path: str | Path) -> WalRecovery:
             # main, so its prev_hash must be "".
             prev_hash = ""
         elif 1 <= first_seq - 1 <= max_main_seq and ledger_path.is_file():
-            prev_entry = main.entries[first_seq - 2]  # 0-indexed
+            prev_entry = main_entries[first_seq - 2]  # 0-indexed
             prev_hash = prev_entry.entry_hash
             prev_seq = first_seq - 1
     torn_detail: str | None = None
@@ -339,6 +352,12 @@ def recover(ledger_path: str | Path) -> WalRecovery:
             raise WalError(
                 f"WAL line {lineno} (seq {seq}): hash mismatch — the WAL entry "
                 "does not verify against its own content"
+            )
+        if already_applied and recomputed != main_entries[seq - 1].entry_hash:
+            raise WalError(
+                f"WAL line {lineno} (seq {seq}): the main ledger holds a "
+                "different entry at this sequence — the WAL and the ledger "
+                "diverge; refusing to treat the WAL record as applied"
             )
 
         # The timestamp is not hashed (see ledger._entry_hash), so the WAL

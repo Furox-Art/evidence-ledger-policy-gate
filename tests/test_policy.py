@@ -119,6 +119,19 @@ class TestFailClosedRejection:
             with pytest.raises(PolicyConfigError, match="field 'match_relation' is missing"):
                 load_policy(path)
 
+    def test_duplicate_keys_rejected_not_last_wins(self):
+        # A duplicate "decision" key used to parse last-wins: the file says
+        # BLOCK and the loaded rule says ALLOW, silently. Ambiguity in a
+        # policy is refused, not resolved by JSON ordering.
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "policy.json"
+            path.write_text(
+                '{"gate": [{"name": "g", "match_relation": "exposes", '
+                '"decision": "BLOCK", "decision": "ALLOW"}]}'
+            )
+            with pytest.raises(PolicyConfigError, match="duplicate JSON object key"):
+                load_policy(path)
+
 
 class TestPolicyBundlePin:
     """A policy file is a bundle: digest-pinned and format-checked (M2).
