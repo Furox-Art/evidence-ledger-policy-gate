@@ -238,9 +238,10 @@ EvidenceLedger.load("ledger.jsonl", expected_digest=pin)
 
 A mismatch raises `LedgerFileError` — a consistent full rewrite of the
 ledger is the one tamper the chain alone cannot see, and the pin is what
-closes it. A torn final line (a crash mid-write) is recovered and
-REPORTED (`LedgerLoadReport`, surfaced as `session.load_report`), never
-silently dropped.
+closes it. A torn final line is refused unless its reviewed, truncated
+bytes are digest-pinned; recovery is then REPORTED (`LedgerLoadReport`,
+surfaced as `session.load_report`). `allow_torn_tail=False` refuses it even
+with a matching pin.
 
 ### A policy file is a pinned bundle
 
@@ -262,6 +263,14 @@ python -m nomosguard.ingest.cli log.jsonl \
 An unknown `format` / `format_version` is refused: this tool will not
 apply a policy written for another dialect. `examples/default_policy.json`
 carries its pin in `examples/policy_digests.txt`.
+
+Pinned policy and ledger loads hash and parse the same immutable byte
+snapshot, so replacing the path during loading cannot substitute unpinned content.
+Pins normalise CRLF to LF before hashing; UTF-8 and strict JSON checks remain.
+
+Rule patterns support `?variables` in subject, relation, and object positions.
+Bound relations use the existing indexes; unbound relations scan facts in
+key order. Repeated variables and joins must agree across all positions.
 
 ### One definition, one message contract
 

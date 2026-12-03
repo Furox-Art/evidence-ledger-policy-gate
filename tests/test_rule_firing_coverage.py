@@ -24,7 +24,7 @@ import pytest
 from nomosguard.constants import tool_call_gate_rules, tool_call_rules
 from nomosguard.gate import Decision, PolicyGate
 from nomosguard.ledger import Claim, EvidenceLedger
-from nomosguard.rules import RuleEngine
+from nomosguard.rules import Fact, Pattern, Rule, RuleEngine
 
 
 @dataclass(frozen=True)
@@ -152,6 +152,88 @@ def _run(claims):
     derivation = engine.derive()
     gate = PolicyGate(policy_rules=tool_call_gate_rules(), fallback=Decision.BLOCK)
     return engine, derivation, gate.evaluate_with_fallback(engine)
+
+
+@pytest.mark.parametrize("relation_mode", ["literal", "bound", "unbound"])
+@pytest.mark.parametrize("subject_mode", ["literal", "bound", "unbound"])
+@pytest.mark.parametrize("object_mode", ["literal", "bound", "unbound"])
+def test_relation_variable_candidates_preserve_unification(
+    relation_mode, subject_mode, object_mode,
+):
+    facts = [Fact("b", "reads", "u"), Fact("a", "calls", "t"),
+             Fact("b", "calls", "t"), Fact("a", "reads", "t"),
+             Fact("a", "calls", "u")]
+    bindings = {}
+    tokens = []
+    for mode, variable, value in ((subject_mode, "?s", "a"),
+                                  (relation_mode, "?r", "calls"),
+                                  (object_mode, "?o", "t")):
+        tokens.append(value if mode == "literal" else variable)
+        if mode == "bound":
+            bindings[variable] = value
+    pattern = Pattern(*tokens)
+    engine = RuleEngine()
+    for fact in facts:
+        engine.add_fact(fact)
+    engine._rebuild_index()
+    before = dict(bindings)
+    candidates = engine._candidates(pattern, bindings)
+    expected = sorted(f.key for f in facts if pattern.unify(f, bindings) is not None)
+    actual = [f.key for f in candidates if pattern.unify(f, bindings) is not None]
+    assert actual == expected
+    assert bindings == before
+    assert [f.key for f in candidates] == sorted(f.key for f in candidates)
+    if relation_mode == "unbound":
+        assert candidates == sorted(facts, key=lambda f: f.key)
+
+
+@pytest.mark.parametrize("pattern", [
+    Pattern("?x", "?x", "?o"), Pattern("?s", "?x", "?x"),
+    Pattern("?x", "?r", "?x"), Pattern("?x", "?x", "?x"),
+])
+@pytest.mark.parametrize("bindings", [{}, {"?x": "same"}])
+def test_relation_variable_repeated_positions(pattern, bindings):
+    facts = [Fact("same", "same", "same"), Fact("same", "other", "same"),
+             Fact("same", "same", "other"), Fact("other", "same", "same"),
+             Fact("other", "other", "other")]
+    engine = RuleEngine()
+    for fact in reversed(facts):
+        engine.add_fact(fact)
+    engine._rebuild_index()
+    matches = [f.key for f in engine._candidates(pattern, bindings)
+               if pattern.unify(f, bindings) is not None]
+    assert matches == sorted(f.key for f in facts if pattern.unify(f, bindings) is not None)
+    assert ("same", "same", "same") in matches
+
+
+@pytest.mark.parametrize("relation_bound_first", [False, True])
+def test_relation_variable_joins_have_deterministic_trace(relation_bound_first):
+    selector = Pattern("policy", "selects", "?r")
+    call = Pattern("?a", "?r", "?t")
+    body = (selector, call) if relation_bound_first else (call, selector)
+    rule = Rule("restrict", body + (Pattern("?t", "classified", "sensitive"),),
+                Pattern("?a", "restricted", "?t"))
+    facts = [Fact("z", "calls", "t", ("tool_call",)),
+             Fact("a", "calls", "t", ("tool_call",)),
+             Fact("a", "calls", "public"), Fact("b", "reads", "t"),
+             Fact("policy", "selects", "calls", ("policy_rule",)),
+             Fact("t", "classified", "sensitive", ("policy_rule",))]
+    traces = []
+    for ordered in (facts, list(reversed(facts)), facts[2:] + facts[:2]):
+        engine = RuleEngine([rule])
+        for fact in ordered:
+            engine.add_fact(fact)
+        result = engine.derive()
+        derived = sorted(f.key for f in engine.facts if f.relation == "restricted")
+        assert derived == [("a", "restricted", "t"), ("z", "restricted", "t")]
+        assert result["rules_fired"] == {"restrict": 2}
+        assert all(f.sources == ("policy_rule", "tool_call") for f in engine.facts
+                   if f.relation == "restricted")
+        assert [step["bindings"] for step in result["trace"]] == [
+            {"?a": agent, "?r": "calls", "?t": "t"} for agent in ("a", "z")
+        ]
+        traces.append(result["trace"])
+    assert traces[0] == traces[1] == traces[2]
 
 
 class TestEveryRuleFiresOnMinimalInputs:

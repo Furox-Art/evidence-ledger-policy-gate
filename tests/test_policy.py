@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -55,9 +57,9 @@ class TestFailClosedRejection:
         path.write_text(json.dumps(data))
         return path
 
-    def test_missing_file_rejected(self):
+    def test_missing_file_rejected(self, tmp_path):
         with pytest.raises(PolicyConfigError, match="policy file not found"):
-            load_policy(Path("/nonexistent/policy.json"))
+            load_policy(tmp_path / "missing.json")
 
     def test_invalid_json_rejected(self):
         with tempfile.TemporaryDirectory() as td:
@@ -171,6 +173,75 @@ class TestPolicyBundlePin:
             assert len(rules) == 1
             assert len(gate) == 1
 
+    @pytest.mark.parametrize("pin_replacement", [False, True])
+    def test_pin_and_parse_share_snapshot_during_replacement(
+        self, tmp_path, monkeypatch, pin_replacement,
+    ):
+        path = self._write(tmp_path, self._valid())
+        replacement = tmp_path / "replacement.json"
+        changed = self._valid()
+        changed["gate"][0]["decision"] = "ALLOW"
+        replacement.write_text(json.dumps(changed), encoding="utf-8")
+        pin = policy_digest(replacement if pin_replacement else path)
+        original_open = Path.open
+        reads = []
+
+        @contextmanager
+        def replace_after_read(self, *args, **kwargs):
+            with original_open(self, *args, **kwargs) as stream:
+                yield stream
+            if self == path:
+                reads.append(self)
+                if len(reads) == 1:
+                    os.replace(replacement, path)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", replace_after_read)
+            if pin_replacement:
+                with pytest.raises(PolicyConfigError, match="digest mismatch"):
+                    load_policy(path, expected_digest=pin)
+            else:
+                rules, gate = load_policy(path, expected_digest=pin)
+                assert rules[0].name == "r1"
+                assert gate[0].decision.value == "BLOCK"
+        assert reads == [path]
+        assert json.loads(path.read_text(encoding="utf-8"))["gate"][0]["decision"] == "ALLOW"
+
+    @pytest.mark.parametrize("pinned", [False, True])
+    def test_crlf_snapshot_keeps_canonical_pin(self, tmp_path, pinned):
+        path = tmp_path / "policy.json"
+        raw = (json.dumps(self._valid(), indent=2) + "\n").encode("utf-8")
+        path.write_bytes(raw)
+        pin = policy_digest(path)
+        path.write_bytes(raw.replace(b"\n", b"\r\n"))
+        assert policy_digest(path) == pin
+        rules, gate = load_policy(path, expected_digest=pin if pinned else None)
+        assert rules[0].name == "r1"
+        assert gate[0].decision.value == "BLOCK"
+
+    @pytest.mark.parametrize("pinned", [False, True])
+    def test_snapshot_decode_error_retains_exception_type(self, tmp_path, pinned):
+        path = tmp_path / "policy.json"
+        path.write_bytes(b'{"rules": []}\xff')
+        pin = policy_digest(path) if pinned else None
+        with pytest.raises(UnicodeDecodeError):
+            load_policy(path, expected_digest=pin)
+
+    @pytest.mark.parametrize("pinned", [False, True])
+    def test_snapshot_read_error_is_typed(self, tmp_path, monkeypatch, pinned):
+        path = self._write(tmp_path, self._valid())
+        pin = policy_digest(path) if pinned else None
+        original_open = Path.open
+
+        def unreadable(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError("snapshot unreadable")
+            return original_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", unreadable)
+        with pytest.raises(PolicyConfigError, match="cannot read policy file"):
+            load_policy(path, expected_digest=pin)
+
     def test_corrupted_bundle_is_refused(self):
         with tempfile.TemporaryDirectory() as td:
             path = self._write(td, self._valid())
@@ -253,6 +324,42 @@ class TestPolicyBundlePin:
 
 
 class TestLoadedPolicyWorks:
+    @pytest.mark.parametrize("restrict", [False, True])
+    def test_cli_relation_variable_rule_overrides_allow(self, tmp_path, capsys, restrict):
+        from nomosguard.ingest.cli import main
+
+        policy = {
+            "rules": [{"name": "allow_call", "body": [["?a", "calls", "?t"]],
+                       "head": ["?a", "permitted", "?t"]}],
+            "gate": [
+                {"name": "allow", "match_relation": "permitted", "decision": "ALLOW"},
+                {"name": "block", "match_relation": "restricted", "decision": "BLOCK"},
+            ],
+        }
+        if restrict:
+            policy["rules"].append({
+                "name": "restrict", "body": [["?a", "?r", "?t"]],
+                "head": ["?a", "restricted", "?t"],
+            })
+        path = tmp_path / "policy.json"
+        path.write_text(json.dumps(policy), encoding="utf-8")
+        log = tmp_path / "calls.jsonl"
+        log.write_text('{"agent": "a", "tool": "t"}\n', encoding="utf-8")
+        assert main([str(log), "--policy", str(path),
+                     "--policy-digest", policy_digest(path)]) == 0
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        verdict = json.loads(captured.out.split("=== Decision ===", 1)[1])
+        assert verdict["decision"] == ("BLOCK" if restrict else "ALLOW")
+        assert verdict["policy_rule"] == ("block" if restrict else "allow")
+        if restrict:
+            derivation = json.loads(captured.out.split("=== Derivation ===", 1)[1]
+                                    .split("=== Decision ===", 1)[0])
+            assert any(step["rule"] == "restrict"
+                       and step["derived"] == "Fact(a -restricted-> t)"
+                       and step["bindings"]["?r"] == "calls"
+                       for step in derivation["trace"])
+
     def test_loaded_rules_derive_correctly(self):
         from nomosguard.gate import PolicyGate
         from nomosguard.ledger import Claim, EvidenceLedger

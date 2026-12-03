@@ -82,12 +82,12 @@ def test_invalid_gate_list_is_not_silently_ignored(tmp_path):
 
 def test_unreadable_existing_policy_file_is_refused(tmp_path, monkeypatch):
     target = _policy_file(tmp_path, {"rules": [], "gate": []})
-    original = Path.read_text
+    original = Path.read_bytes
     def deny(self, *args, **kwargs):
         if self == target:
             raise PermissionError("not accessible")
         return original(self, *args, **kwargs)
-    monkeypatch.setattr(Path, "read_text", deny)
+    monkeypatch.setattr(Path, "read_bytes", deny)
     with pytest.raises(policy.PolicyConfigError, match="cannot read policy file"):
         policy.load_policy(target)
 

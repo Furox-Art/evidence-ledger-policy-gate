@@ -186,12 +186,14 @@ def load_policy(
     if not path.is_file():
         raise PolicyConfigError(f"policy file not found: {path}")
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
     except OSError as exc:
         raise PolicyConfigError(f"cannot read policy file: {exc}") from exc
+    text = raw.decode("utf-8")
 
     if expected_digest is not None:
-        actual = policy_digest(path)
+        # Verify the same snapshot we parse, never a second read of the path.
+        actual = "sha256:" + hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
         if not _digest_matches(actual, expected_digest):
             raise PolicyConfigError(
                 f"policy digest mismatch: {path} is {actual}, "

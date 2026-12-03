@@ -339,19 +339,14 @@ class RuleEngine:
         self._index_sr = by_sr
 
     def _candidates(self, pattern: Pattern, bindings: dict[str, str]) -> list[Fact]:
-        """Narrow the candidate facts for a pattern using the indexes.
-
-        Selection logic (most selective first):
-        1. If the subject position is already bound (variable with a known
-           value), look up by (subject, relation).
-        2. Else if the subject position is concrete (non-variable), look up
-           by (subject, relation) as well.
-        3. Else if the relation+object are concrete, look up by
-           (relation, object).
-        4. Otherwise fall back to all facts (fully-variable pattern).
-        """
+        """Select key-sorted candidates using indexes only for resolved relations."""
         subj = pattern.subject
         relation = pattern.relation
+        if _is_variable(relation):
+            bound_relation = bindings.get(relation)
+            if bound_relation is None:
+                return sorted(self._facts.values(), key=lambda f: f.key)
+            relation = bound_relation
 
         # subject concrete or already bound -> index by (subject, relation)
         if not _is_variable(subj):

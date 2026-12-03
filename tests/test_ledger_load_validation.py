@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -21,7 +22,9 @@ from nomosguard.ledger import (
     Claim,
     EvidenceLedger,
     LedgerFileError,
+    LedgerLoadReport,
     UnevidencedClaimError,
+    ledger_digest,
 )
 
 
@@ -167,6 +170,140 @@ class TestLoadValidatesEveryClaim:
             loaded = EvidenceLedger.load(path)
             with pytest.raises(UnevidencedClaimError):
                 loaded.append(Claim("tool_call", {"agent": "b"}, ""))
+
+
+class TestPinnedSnapshot:
+    def test_missing_snapshot_is_typed(self, tmp_path):
+        with pytest.raises(LedgerFileError, match="ledger file not found"):
+            EvidenceLedger.load(tmp_path / "missing.jsonl")
+
+    @pytest.mark.parametrize("snapshot_torn", [False, True])
+    @pytest.mark.parametrize("replacement_torn", [False, True])
+    @pytest.mark.parametrize("pin_replacement", [False, True])
+    def test_pin_and_parse_share_snapshot_during_replacement(
+        self, tmp_path, monkeypatch, snapshot_torn, replacement_torn, pin_replacement,
+    ):
+        path = tmp_path / "ledger.jsonl"
+        replacement = tmp_path / "replacement.jsonl"
+        original = EvidenceLedger()
+        original.append(Claim("tool_call", {"agent": "reviewed"}, "reviewed log"))
+        original.append(Claim("tool_call", {"agent": "tail"}, "reviewed tail"))
+        original.save(path)
+        changed = EvidenceLedger()
+        changed.append(Claim("tool_call", {"agent": "replacement"}, "different log"))
+        changed.append(Claim("tool_call", {"agent": "other"}, "different tail"))
+        changed.save(replacement)
+        if snapshot_torn:
+            path.write_bytes(path.read_bytes()[:-20])
+        if replacement_torn:
+            replacement.write_bytes(replacement.read_bytes()[:-20])
+        replacement_bytes = replacement.read_bytes()
+        pin = ledger_digest(replacement if pin_replacement else path)
+        original_read = Path.read_bytes
+        reads = []
+
+        def replace_after_read(self):
+            raw = original_read(self)
+            if self == path:
+                reads.append(self)
+                if len(reads) == 1:
+                    os.replace(replacement, path)
+            return raw
+
+        report = LedgerLoadReport(entries=[], header={})
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_bytes", replace_after_read)
+            if pin_replacement:
+                with pytest.raises(LedgerFileError, match="digest mismatch"):
+                    EvidenceLedger.load(path, expected_digest=pin, report=report)
+                assert report.entries == []
+                assert report.dropped_tail == 0
+            else:
+                loaded = EvidenceLedger.load(path, expected_digest=pin, report=report)
+                expected = original.export()[:1] if snapshot_torn else original.export()
+                assert loaded.export() == expected
+                assert loaded.verify()[0]
+                assert report.entries == list(loaded.entries)
+                assert report.dropped_tail == int(snapshot_torn)
+                assert report.header["entries"] == len(expected)
+                assert report.header["head_hash"] == loaded.head_hash
+        assert reads == [path]
+        assert path.read_bytes() == replacement_bytes
+
+    @pytest.mark.parametrize("newline", [b"\n", b"\r\n", b"\r"])
+    @pytest.mark.parametrize("pinned", [False, True])
+    def test_unchanged_snapshot_and_newlines(self, tmp_path, newline, pinned):
+        path = tmp_path / "ledger.jsonl"
+        original = EvidenceLedger()
+        original.append(Claim("tool_call", {"agent": "a"}, "log"))
+        original.save(path)
+        raw = path.read_bytes().replace(b"\r\n", b"\n")
+        lf_pin = ledger_digest(path)
+        path.write_bytes(raw.replace(b"\n", newline))
+        pin = ledger_digest(path)
+        if newline == b"\r":
+            assert pin != lf_pin  # only CRLF is canonicalised for hashing
+        else:
+            assert pin == lf_pin
+        loaded = EvidenceLedger.load(path, expected_digest=pin if pinned else None)
+        assert loaded.export() == original.export()
+
+    @pytest.mark.parametrize("pinned", [False, True])
+    def test_snapshot_decode_error_retains_exception_type(self, tmp_path, pinned):
+        path = tmp_path / "ledger.jsonl"
+        EvidenceLedger().save(path)
+        path.write_bytes(path.read_bytes() + b"\xff")
+        pin = ledger_digest(path) if pinned else None
+        with pytest.raises(UnicodeDecodeError):
+            EvidenceLedger.load(path, expected_digest=pin)
+
+    @pytest.mark.parametrize("pinned", [False, True])
+    def test_header_refusal_precedes_later_decode_error(self, tmp_path, pinned):
+        path = tmp_path / "ledger.jsonl"
+        # Preserve text-stream decoding order: a bad header is refused before
+        # an invalid UTF-8 byte beyond the first buffered chunk is reached.
+        path.write_bytes(b"{}\n" + b" " * 16384 + b"\xff")
+        pin = ledger_digest(path) if pinned else None
+        with pytest.raises(LedgerFileError, match="missing nomosguard-ledger header"):
+            EvidenceLedger.load(path, expected_digest=pin)
+
+    @pytest.mark.parametrize("pinned", [False, True])
+    def test_snapshot_read_error_is_typed(self, tmp_path, monkeypatch, pinned):
+        path = tmp_path / "ledger.jsonl"
+        EvidenceLedger().save(path)
+        pin = ledger_digest(path) if pinned else None
+        original_open = Path.open
+
+        def unreadable(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError("snapshot unreadable")
+            return original_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", unreadable)
+        with pytest.raises(LedgerFileError, match="cannot read ledger file"):
+            EvidenceLedger.load(path, expected_digest=pin)
+
+    @pytest.mark.parametrize("pin_kind,allow_torn_tail,message", [
+        ("wrong", True, "digest mismatch"),
+        ("matching", False, "truncated final entry"),
+        ("none", True, "UNPINNED"),
+    ])
+    def test_torn_snapshot_refusal_controls(
+        self, tmp_path, pin_kind, allow_torn_tail, message,
+    ):
+        path = tmp_path / "ledger.jsonl"
+        original = EvidenceLedger()
+        original.append(Claim("tool_call", {"agent": "a"}, "log"))
+        original.save(path)
+        path.write_bytes(path.read_bytes()[:-20])
+        pins = {"wrong": "sha256:" + "0" * 64,
+                "matching": ledger_digest(path), "none": None}
+        report = LedgerLoadReport(entries=[], header={})
+        with pytest.raises(LedgerFileError, match=message):
+            EvidenceLedger.load(path, expected_digest=pins[pin_kind],
+                                allow_torn_tail=allow_torn_tail, report=report)
+        assert report.entries == []
+        assert report.dropped_tail == 0
 
 
 class TestWalValidatesEveryClaim:

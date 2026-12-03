@@ -24,6 +24,7 @@ import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
 from typing import IO, Any
 
@@ -552,8 +553,14 @@ class EvidenceLedger:
         if not path.is_file():
             raise LedgerFileError(f"ledger file not found: {path}")
 
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            raise LedgerFileError(f"cannot read ledger file: {exc}") from exc
+
         if expected_digest is not None:
-            actual = ledger_digest(path)
+            # Pin and parse one snapshot, including any reviewed torn tail.
+            actual = "sha256:" + hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
             if not _digest_pin_matches(actual, expected_digest):
                 raise LedgerFileError(
                     f"ledger digest mismatch: {path} is {actual}, "
@@ -561,10 +568,7 @@ class EvidenceLedger:
                     "a ledger that is not the one you pinned"
                 )
 
-        try:
-            fh = path.open("r", encoding="utf-8")
-        except OSError as exc:
-            raise LedgerFileError(f"cannot read ledger file: {exc}") from exc
+        fh = TextIOWrapper(BytesIO(raw), encoding="utf-8")
 
         dropped_tail = 0
         tail_detail: str | None = None
