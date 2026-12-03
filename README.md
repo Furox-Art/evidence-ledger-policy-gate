@@ -72,6 +72,7 @@ The Windows run is a portability check, not a second 100% gate.
 | `nomosguard.temporal` | Time-window correlation: brute force, port scan, exfil bursts (deterministic) |
 | `nomosguard.temporal_bridge` | Temporal findings -> ledger claims -> rule engine -> gate: the time dimension is part of the attack graph |
 | `nomosguard.containment` | Gate decisions as operator-reviewable action plans (dry-run) |
+| `nomosguard.traffic` | Loopback HTTPS observation proxy: local CA, deterministic request classification with secret masking, per-request ledger claims, and the fail-closed watch report |
 | `nomosguard.signatures` | Sigma-style deterministic signature matching: 39 built-in detections, opt-in field-scoped (`field:NAME`) matching (no model) |
 | `nomosguard.signature_bridge` | Signature matches -> ledger claims -> engine facts |
 | `nomosguard.vuln_db` | Real CVE data from the NVD (cached with 7-day TTL; CVSS severity) |
@@ -312,20 +313,48 @@ The server never calls a model. Agents load `SKILL.md` for the behavioral
 contract: assert claims with evidence, derive paths, read the gate
 decision, explain it — never decide it.
 
+## Traffic watch
+
+`nomosguard.traffic` is a local HTTPS observation proxy for agent API traffic.
+It terminates CONNECT tunnels on loopback with a local CA (`openssl` generates
+the certificates; nothing is trusted implicitly), classifies every request by a
+fixed priority over literal path/host/body markers, masks any detected secrets
+before they leave the process, and appends one hash-chained claim per request to
+the watch ledger. The same rule engine and fail-closed gate decide each request:
+`--enforcement` turns alerts into blocks (HTTP 403); without it the proxy records
+and forwards. The report is fail-closed too: a watch that captured nothing, a
+session without its closing record, or a broken chain is reported as a failure,
+never as success.
+
+```bash
+nomosguard watch start ./workspace --install-ca            # start the loopback proxy
+nomosguard watch start ./workspace --port 8443 --enforcement
+nomosguard watch status ./workspace                        # exit 1 when not alive
+nomosguard watch report ./workspace --day 2026-12-03       # aggregate the watch ledger
+nomosguard watch stop ./workspace                          # stop, close the session
+nomosguard watch stop ./workspace --remove-ca              # also remove CA trust/files
+```
+
+`start` flags: `--port INT` (default: OS-assigned), `--ledger PATH`,
+`--enforcement`, `--install-ca` (otherwise trust the CA manually). `stop` flags:
+`--remove-ca`, `--timeout SECONDS`. `report` flags: `--ledger PATH`, `--day
+YYYY-MM-DD`; outcomes are `OK`, `SILENT`, `INCOMPLETE`, `UNVERIFIED` or
+`TAMPERED`, and only `OK` exits 0.
+
 ## Related projects
 
 Part of the Furox scientific-computing portfolio: independently versioned projects that pair agent-facing interfaces (MCP servers and Agent Skills) with deterministic, fail-closed verification.
 
 - [scientific-computing-system](https://github.com/Furox-Art/scientific-computing-system) — zero-dependency Python numerics with run manifests.
 - [scientific-computing-system-2.0](https://github.com/Furox-Art/scientific-computing-system-2.0) — NumPy/SciPy/pandas build with replayable fit records.
-- [scientific-toolkit](https://github.com/Furox-Art/scientific-toolkit) — MCP gateway over nine research tools.
+- [scientific-toolkit](https://github.com/Furox-Art/scientific-toolkit) — MCP gateway over 13 projects via 10 adapters.
 - [axiomize](https://github.com/Furox-Art/axiomize) — unit-checked modeling engine with SBML, CellML and Modelica export.
 - [axiomize-quantum-skills-2.0](https://github.com/Furox-Art/axiomize-quantum-skills-2.0) — modeling engine plus quantum-inspired reasoning bundle.
 - [quantum-reasoning-skill](https://github.com/Furox-Art/quantum-reasoning-skill) — agent skill that keeps competing hypotheses alive.
 - [plan-auditor](https://github.com/Furox-Art/plan-auditor) — evidence-based completion gate for coding agents.
 - [eq-layer](https://github.com/Furox-Art/eq-layer) — interaction-policy layer that decides how an agent speaks.
 - [literature-evidence-mcp](https://github.com/Furox-Art/literature-evidence-mcp) — literature MCP server with a hash-chained evidence ledger.
-- [repocraft](https://github.com/Furox-Art/deterministic-recipe-scaffolder) — byte-deterministic project scaffolding.
+- [deterministic-recipe-scaffolder](https://github.com/Furox-Art/deterministic-recipe-scaffolder) — byte-deterministic project scaffolding.
 
 ## npm command
 
