@@ -1,10 +1,12 @@
+# Version updates are disabled on purpose: every entry below sets
+# open-pull-requests-limit: 0, so Dependabot opens no pull requests.
 version: 2
 updates:
   # Every workflow pins actions to an immutable 40-hex commit SHA, so a moved
   # tag cannot silently change what CI executes.
   - package-ecosystem: "github-actions"
     directory: "/"
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 0
     schedule:
       interval: "weekly"
     labels:
@@ -33,7 +35,7 @@ updates:
   # vulnerable pytest can raise a PR instead of waiting to be noticed.
   - package-ecosystem: "pip"
     directory: "/"
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 0
     schedule:
       interval: "weekly"
     labels:
