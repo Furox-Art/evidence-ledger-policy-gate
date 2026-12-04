@@ -70,5 +70,15 @@ jobs:
           print(f"Validated {package['name']} {version} against tag {tag}")
           PY
 
+      - name: Validate the npm package before publishing
+        # Nothing else in this repository checks the npm artifact: the Python
+        # suite never loads npm/bin/nomosguard.cjs, and `files` in package.json
+        # is what decides what actually ships. A syntax error or a missing file
+        # here would be published to npm, where a version can never be replaced.
+        run: |
+          set -euo pipefail
+          node --check npm/bin/nomosguard.cjs
+          npm pack --dry-run --json
+
       - name: Publish using GitHub OIDC (no npm token)
         run: npm publish --provenance --access public
