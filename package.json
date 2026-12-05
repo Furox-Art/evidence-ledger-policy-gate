@@ -1,6 +1,6 @@
 {
   "name": "evidence-ledger-policy-gate",
-  "version": "0.7.12",
+  "version": "0.7.13",
   "description": "CLI wrapper for NomosGuard's deterministic security policy and evidence tools",
   "license": "Apache-2.0",
   "bin": {

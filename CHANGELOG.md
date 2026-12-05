@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.7.13 — 2026-12-05
+
+- Maintenance release: no code change. The version is bumped across
+  `pyproject.toml`, `nomosguard.__version__`, `package.json`, `SKILL.md`,
+  `CITATION.cff` and `SECURITY.md` so a new stable GitHub Release can publish
+  to PyPI and npm.
+
 ## 0.7.12 — 2026-11-23
 
 - Use the Python 3.11+ UTC alias throughout the affected timestamp code and keep its lint gate passing.

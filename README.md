@@ -3,9 +3,9 @@
 [![npm version](https://img.shields.io/npm/v/evidence-ledger-policy-gate.svg)](https://www.npmjs.com/package/evidence-ledger-policy-gate)
 [![PyPI](https://img.shields.io/pypi/v/evidence-ledger-policy-gate.svg)](https://pypi.org/project/evidence-ledger-policy-gate/)
 
-The PyPI distribution is `evidence-ledger-policy-gate`; the CLI command remains `nomosguard`. The legacy `nomosguard` PyPI project still exists and serves the current release (0.7.12) as well.
+The PyPI distribution is `evidence-ledger-policy-gate`; the CLI command remains `nomosguard`. The legacy `nomosguard` PyPI project still exists and serves 0.7.12 as well.
 
-Current version: **0.7.12**. The Python package requires Python 3.11 or newer (`requires-python = ">=3.11"`); the npm launcher requires Node.js 18 or newer (`engines.node = ">=18"`).
+Current version: **0.7.13**. The Python package requires Python 3.11 or newer (`requires-python = ">=3.11"`); the npm launcher requires Node.js 18 or newer (`engines.node = ">=18"`).
 
 **LLM produces evidence. Deterministic machinery decides.**
 
