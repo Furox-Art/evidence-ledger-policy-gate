@@ -3,7 +3,9 @@
 [![npm version](https://img.shields.io/npm/v/evidence-ledger-policy-gate.svg)](https://www.npmjs.com/package/evidence-ledger-policy-gate)
 [![PyPI](https://img.shields.io/pypi/v/evidence-ledger-policy-gate.svg)](https://pypi.org/project/evidence-ledger-policy-gate/)
 
-The PyPI distribution is `evidence-ledger-policy-gate`; the CLI command remains `nomosguard`. The legacy `nomosguard` PyPI project is no longer updated.
+The PyPI distribution is `evidence-ledger-policy-gate`; the CLI command remains `nomosguard`. The legacy `nomosguard` PyPI project still exists and serves the current release (0.7.12) as well.
+
+Current version: **0.7.12**. The Python package requires Python 3.11 or newer (`requires-python = ">=3.11"`); the npm launcher requires Node.js 18 or newer (`engines.node = ">=18"`).
 
 **LLM produces evidence. Deterministic machinery decides.**
 
@@ -92,15 +94,19 @@ decisions into operator-reviewable action plans — and executes nothing
 unless explicitly enabled:
 
 ```python
-from nomosguard.containment import render_plan, Executor
+from nomosguard.containment import Executor, render_commands, render_plan
 
+# gate_result is the dict the policy gate returns (decision, missing_evidence,
+# all_decisions). render_plan() returns a dict, not an object:
 plan = render_plan(gate_result)
-# plan.commands  — argv arrays, each traced to its decision + chain
-# plan.dry_run   — always True until an executor is configured
+# plan["commands"] — argv arrays, each traced to its decision + chain
+# plan["dry_run"]  — always True; rendering executes nothing
 
-# execution is opt-in and allowlist-gated:
+# execution is opt-in and allowlist-gated. Executor.execute() takes a
+# ContainmentCommand, which render_commands() returns; plan["commands"] holds
+# plain dicts, so pass the rendered command object:
 executor = Executor(allowlist=("iptables", "revoke-session"), enabled=True)
-result = executor.execute(plan.commands[0])  # rejects anything unlisted
+result = executor.execute(render_commands(gate_result)[0])  # rejects anything unlisted
 ```
 
 Commands render as **argv arrays, not shell strings**, so they can be
@@ -367,9 +373,33 @@ Part of the Furox scientific-computing portfolio: independently versioned projec
 
 ## npm command
 
-Install the matching `nomosguard` Python release in an active environment,
-then run `npm install -g evidence-ledger-policy-gate`. The npm command launches
-the Python CLI. Set `NOMOSGUARD_PYTHON` to its Python executable when needed.
+Install the matching `evidence-ledger-policy-gate` Python release in an active
+environment, then run `npm install -g evidence-ledger-policy-gate`. The launcher
+refuses to run unless the installed distribution named
+`evidence-ledger-policy-gate` reports the same version as the npm package, so
+installing the legacy `nomosguard` distribution does not satisfy it. The npm
+command launches the Python CLI. Set `NOMOSGUARD_PYTHON` to its Python executable
+when needed.
+
+## Releasing
+
+Both publishers fire on a published GitHub Release, and both skip prereleases.
+
+- **PyPI** (`.github/workflows/release-pypi.yml`) also accepts `workflow_dispatch`,
+  from `main` or from the `v<version>` tag. It builds the sdist and wheel with
+  `python -m build`, runs `twine check dist/*`, verifies the version across
+  `pyproject.toml`, `src/nomosguard/__init__.py`, `CHANGELOG.md`, `SKILL.md` and
+  `SECURITY.md`, installs the built wheel into a clean venv and runs the full suite
+  at 100% statement and branch coverage with no skipped test, then publishes those
+  same artifacts to PyPI through trusted publishing (OIDC) and verifies the sdist
+  and wheel are live with matching hashes.
+- **npm** (`.github/workflows/npm-publish.yml`) runs only on `release: published`.
+  It checks out the release tag, verifies the tag against `package.json` and
+  `pyproject.toml`, runs `node --check npm/bin/nomosguard.cjs` and
+  `npm pack --dry-run --json`, then publishes with
+  `npm publish --provenance --access public` over OIDC trusted publishing.
+
+Both require the release commit to be an ancestor of `origin/main`.
 
 ## License
 
