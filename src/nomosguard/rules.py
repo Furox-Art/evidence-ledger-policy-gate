@@ -222,9 +222,19 @@ class RuleEngine:
     # -- fact management ------------------------------------------------------
 
     def add_fact(self, fact: Fact) -> None:
-        """Add a base fact (from an evidence claim). Idempotent."""
-        if fact.key not in self._facts:
+        """Add a base fact (from an evidence claim). Idempotent.
+
+        Re-adding the same key unions the source kinds instead of dropping
+        them: two claims independently backing one fact are stronger
+        evidence than one, and the gate's completeness check reads sources.
+        """
+        existing = self._facts.get(fact.key)
+        if existing is None:
             self._facts[fact.key] = fact
+            return
+        merged = tuple(sorted(set(existing.sources) | set(fact.sources)))
+        if merged != existing.sources:
+            existing.sources = merged
 
     def add_facts_from_ledger(self, ledger: EvidenceLedger) -> None:
         """Extract base facts from all ledger claims.
@@ -276,6 +286,7 @@ class RuleEngine:
         though the fixpoint loop re-enumerates matches in later rounds.
         """
         self._derivation_trace.clear()
+        keys_before = set(self._facts)
         seen_derivations: set[tuple[str, tuple[str, ...], str]] = set()
         changed = True
         while changed:
@@ -294,19 +305,27 @@ class RuleEngine:
                     if head_fact.key not in self._facts:
                         self._facts[head_fact.key] = head_fact
                         changed = True
+                    else:
+                        existing = self._facts[head_fact.key]
+                        merged = tuple(sorted(set(existing.sources) | set(head_fact.sources)))
+                        if merged != existing.sources:
+                            existing.sources = merged
+                            changed = True
                     self._derivation_trace.append(
                         {
                             "rule": rule.name,
                             "matched_on": list(matched_on),
+                            "matched_on_keys": [list(f.key) for f in match.body_facts],
                             "bindings": dict(match.bindings),
                             "derived": str(head_fact),
+                            "derived_key": list(head_fact.key),
                         }
                     )
         fired: dict[str, int] = {}
         for step in self._derivation_trace:
             fired[step["rule"]] = fired.get(step["rule"], 0) + 1
         return {
-            "new_facts": sum(1 for f in self._facts.values() if f.sources),
+            "new_facts": len(set(self._facts) - keys_before),
             "rules_fired": fired,
             "trace": self._derivation_trace,
             "unknown_claim_kinds": self.unknown_claim_kinds,

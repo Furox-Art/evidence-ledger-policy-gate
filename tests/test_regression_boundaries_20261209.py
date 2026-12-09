@@ -129,3 +129,59 @@ def test_executor_rejects_empty_argv_without_raising() -> None:
     result = ex.execute(cmd)
     assert result["executed"] is False
 
+
+def test_add_fact_unions_sources_for_same_key() -> None:
+    from nomosguard.rules import Fact, RuleEngine
+
+    engine = RuleEngine()
+    engine.add_fact(Fact("a", "rel", "b", ("kindA",)))
+    engine.add_fact(Fact("a", "rel", "b", ("kindB",)))
+    assert engine.facts[0].sources == ("kindA", "kindB")
+
+
+def test_derive_unions_sources_when_head_is_existing_fact() -> None:
+    from nomosguard.rules import Fact, Pattern, Rule, RuleEngine
+
+    engine = RuleEngine([Rule(
+        name="r",
+        body=(Pattern("?s", "base_rel", "?o"),),
+        head=Pattern("?s", "derived_rel", "?o"),
+    )])
+    engine.add_fact(Fact("a", "base_rel", "b", ("body_kind",)))
+    engine.add_fact(Fact("a", "derived_rel", "b", ("base_kind",)))
+    engine.derive()
+    derived = next(f for f in engine.facts if f.relation == "derived_rel")
+    assert derived.sources == ("base_kind", "body_kind")
+
+
+def test_derive_new_facts_counts_only_this_run() -> None:
+    from nomosguard.rules import Fact, Pattern, Rule, RuleEngine
+
+    engine = RuleEngine([Rule(
+        name="r",
+        body=(Pattern("?s", "base_rel", "?o"),),
+        head=Pattern("?s", "derived_rel", "?o"),
+    )])
+    engine.add_fact(Fact("a", "base_rel", "b", ("body_kind",)))
+    assert engine.derive()["new_facts"] == 1
+    assert engine.derive()["new_facts"] == 0
+
+
+def test_tracker_binds_derived_fact_by_key_not_repr() -> None:
+    from nomosguard.hypothesis import HypothesisTracker
+    from nomosguard.rules import Fact, Pattern, Rule, RuleEngine
+
+    engine = RuleEngine([Rule(
+        name="r",
+        body=(Pattern("?s", "body_rel", "?o"),),
+        head=Pattern("a", "r-> b -rel", "o"),
+    )])
+    engine.add_fact(Fact("a -r-> b", "rel", "o", ("decoy_kind",)))
+    engine.add_fact(Fact("a", "r-> b -rel", "o", ("base_kind",)))
+    engine.add_fact(Fact("s", "body_rel", "o", ("body_kind",)))
+    engine.derive()
+    tracker = HypothesisTracker.from_engine(engine)
+    keys = [h.fact.key for h in tracker.hypotheses]
+    assert ("a", "r-> b -rel", "o") in keys
+    assert ("a -r-> b", "rel", "o") not in keys
+

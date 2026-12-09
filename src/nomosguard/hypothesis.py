@@ -53,23 +53,36 @@ class HypothesisTracker:
     def from_engine(cls, engine: RuleEngine) -> HypothesisTracker:
         """Build a tracker from an engine's derivation trace."""
         tracker = cls()
+        facts_by_key = {fact.key: fact for fact in engine.facts}
         for step in engine.derivation_trace:
-            # parse the derived fact from the step's string repr
-            # format: "Fact(subject -relation-> object)"
-            derived_str = step["derived"]
-            # match against the engine's actual facts
-            for fact in engine.facts:
-                if str(fact) == derived_str:
-                    key = fact.key
-                    if key not in tracker._hypotheses:
-                        tracker._hypotheses[key] = Hypothesis(fact=fact)
-                    chain = [
-                        (step["rule"], tuple(sorted({s for f in engine.facts
-                                                     if str(f) in step["matched_on"]
-                                                     for s in f.sources})))
-                    ]
-                    tracker._hypotheses[key].chains.append(chain)
-                    break
+            # Prefer the structured key the trace now carries: matching by
+            # the string repr alone binds the wrong fact when two different
+            # keys render identically. Legacy traces without keys fall back
+            # to repr matching.
+            derived_key = step.get("derived_key")
+            if derived_key is not None:
+                fact = facts_by_key.get(tuple(derived_key))
+            else:
+                fact = next(
+                    (f for f in engine.facts if str(f) == step["derived"]), None)
+            if fact is None:
+                continue
+            key = fact.key
+            if key not in tracker._hypotheses:
+                tracker._hypotheses[key] = Hypothesis(fact=fact)
+            matched_keys = step.get("matched_on_keys")
+            if matched_keys is not None:
+                chain_sources = sorted({
+                    s for matched_key in matched_keys
+                    if (matched := facts_by_key.get(tuple(matched_key))) is not None
+                    for s in matched.sources
+                })
+            else:
+                chain_sources = sorted({s for f in engine.facts
+                                        if str(f) in step["matched_on"]
+                                        for s in f.sources})
+            chain = [(step["rule"], tuple(chain_sources))]
+            tracker._hypotheses[key].chains.append(chain)
         return tracker
 
     @property
