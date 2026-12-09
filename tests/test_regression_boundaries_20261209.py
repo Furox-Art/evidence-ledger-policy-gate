@@ -246,6 +246,109 @@ def test_split_authority_rejects_ipv6_junk_and_empty_port() -> None:
     assert _split_authority("[::1]") == ("::1", 443)
 
 
+def _engine_facts_for(claim: Claim) -> list:
+    import nomosguard.facts_security  # noqa: F401  (registers the extractors)
+    from nomosguard.ledger import EvidenceLedger as _Ledger
+    from nomosguard.rules import RuleEngine
+
+    ledger = _Ledger()
+    ledger.append(claim)
+    engine = RuleEngine()
+    engine.add_facts_from_ledger(ledger)
+    return list(engine.facts)
+
+
+@pytest.mark.parametrize("port", [99999, -1])
+def test_network_port_range_validated(port: int) -> None:
+    from nomosguard.constants import CLAIM_KIND_NETWORK
+    from nomosguard.rules import ClaimValueError
+
+    claim = Claim(
+        kind=CLAIM_KIND_NETWORK,
+        payload={"host": "web01", "protocol": "tcp", "port": port, "allowed_from": ""},
+        evidence="log line",
+    )
+    with pytest.raises(ClaimValueError, match="port"):
+        _engine_facts_for(claim)
+
+
+def test_severity_vocabulary_validated() -> None:
+    from nomosguard.constants import CLAIM_KIND_VULN_SEVERITY
+    from nomosguard.rules import ClaimValueError
+
+    claim = Claim(
+        kind=CLAIM_KIND_VULN_SEVERITY,
+        payload={"host": "web01", "severity": "BOGUS"},
+        evidence="log line",
+    )
+    with pytest.raises(ClaimValueError, match="severity"):
+        _engine_facts_for(claim)
+
+
+@pytest.mark.parametrize("cve", ["CVE-", "CVE-notanumber", "CVE-24-1234"])
+def test_vuln_jsonl_rejects_malformed_cve_ids(cve: str) -> None:
+    import json as _json
+
+    from nomosguard.ingest.vuln_jsonl import parse_vuln_line
+    from nomosguard.ingest.toolcall_jsonl import IngestError
+
+    line = _json.dumps({"component": "x", "cve": cve, "severity": "high"})
+    with pytest.raises(IngestError):
+        parse_vuln_line(line, 1)
+
+
+def test_cve_map_does_not_match_elasticbeanstalk_as_elasticsearch() -> None:
+    from nomosguard.service_cve_map import cves_for_service
+
+    assert "CVE-2015-1427" not in cves_for_service("ElasticBeanstalk")
+    assert "CVE-2015-1427" in cves_for_service("Elasticsearch")
+    assert "CVE-2015-1427" in cves_for_service("elastic")
+
+
+def test_vuln_db_memory_cache_keys_normalized(tmp_path: Path) -> None:
+    from nomosguard.vuln_db import CachedNVDClient
+
+    payload = {"id": "CVE-2024-12345", "descriptions": []}
+    db = CachedNVDClient(cache_dir=tmp_path, offline=True, cache={"cve-2024-12345": payload})
+    assert db.get_cve("CVE-2024-12345") == payload
+
+
+def test_vuln_db_disk_cache_rejects_mismatched_payload_id(tmp_path: Path) -> None:
+    import json as _json
+
+    from nomosguard.vuln_db import CachedNVDClient
+
+    db = CachedNVDClient(cache_dir=tmp_path, offline=True, cache_ttl_s=None)
+    path = db._cache_path("CVE-2024-12345")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_json.dumps({"cve": {"id": "CVE-9999-99999"}, "cached_at": 0}), encoding="utf-8")
+    assert db.get_cve("CVE-2024-12345") is None
+
+
+def test_explain_counts_base_and_derived_facts(tmp_path: Path) -> None:
+    from nomosguard.constants import CLAIM_KIND_NETWORK
+    from nomosguard.mcp_server import NomosGuardSession
+    from nomosguard.rules import Pattern, Rule
+
+    rule = Rule(
+        name="r",
+        body=(Pattern("?h", "netAccess", "?p"),),
+        head=Pattern("?h", "derivedRel", "?p"),
+    )
+    ledger = EvidenceLedger()
+    ledger.append(Claim(
+        kind=CLAIM_KIND_NETWORK,
+        payload={"host": "web01", "protocol": "tcp", "port": 443, "allowed_from": "adm"},
+        evidence="log line",
+    ))
+    path = tmp_path / "ledger.jsonl"
+    ledger.save(path)
+    session = NomosGuardSession(rules=[rule], policy_rules=[], ledger_path=path)
+    summary = session.explain()["summary"]
+    assert "Base facts: 2" in summary
+    assert "Derived facts: 1" in summary
+
+
 def test_normalize_json_epoch_becomes_iso_bracket() -> None:
     import json as _json
 

@@ -11,6 +11,7 @@ fail-closed parsing, precise per-record errors, idempotent re-ingestion.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -54,7 +55,8 @@ def parse_vuln_line(line: str, line_no: int) -> dict[str, Any]:
 
     component = v.string("component")
     cve = v.pattern(
-        "cve", "CVE-YYYY-NNNN", predicate=lambda value: value.upper().startswith("CVE-")
+        "cve", "CVE-YYYY-NNNN",
+        predicate=lambda value: re.fullmatch(r"CVE-\d{4}-\d+", value.upper()) is not None,
     )
     severity = v.enum("severity", VALID_SEVERITIES, required=False, default="unknown")
     description = v.string("description", required=False)

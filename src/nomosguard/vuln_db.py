@@ -182,7 +182,10 @@ class CachedNVDClient:
         self.cache_ttl_s = cache_ttl_s
         # Injected cache takes precedence over the on-disk cache and is never
         # written through to disk.
-        self._memory_cache: dict[str, dict[str, Any]] | None = dict(cache) if cache is not None else None
+        self._memory_cache: dict[str, dict[str, Any]] | None = (
+            {str(key).strip().upper(): value for key, value in cache.items()}
+            if cache is not None else None
+        )
         self._last_request_at: float = 0.0
         self.request_count = 0
 
@@ -211,6 +214,10 @@ class CachedNVDClient:
             return None
         if not (isinstance(payload, dict) and isinstance(payload.get("cve"), dict)):
             return None
+        cached_cve = payload["cve"]
+        cached_id = cached_cve.get("id")
+        if not isinstance(cached_id, str) or cached_id.upper() != str(cve_id).upper():
+            return None
         # Staleness policy: a cached record older than the TTL is treated
         # as absent (and re-fetched). Records without a cached_at stamp
         # (written by an older version) are honored — no expiry without
@@ -221,7 +228,7 @@ class CachedNVDClient:
                 age = time.time() - cached_at
                 if age > self.cache_ttl_s:
                     return None  # stale: re-fetch
-        return payload["cve"]
+        return cached_cve
 
     def _write_disk_cache(self, cve_id: str, cve: dict[str, Any]) -> None:
         try:

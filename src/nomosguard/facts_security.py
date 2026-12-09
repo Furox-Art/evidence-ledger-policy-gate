@@ -38,7 +38,14 @@ from .constants import (
 from .rules import ClaimValueError, Fact, _string_field, register_extractor
 
 
-def _int_field(payload: dict[str, Any], field: str, claim_kind: str) -> int | None:
+def _int_field(
+    payload: dict[str, Any],
+    field: str,
+    claim_kind: str,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int | None:
     """Read an integer field, refusing non-integers (and bools).
 
     `True` is an int in Python, so a boolean port would stringify to the
@@ -52,7 +59,15 @@ def _int_field(payload: dict[str, Any], field: str, claim_kind: str) -> int | No
         raise ClaimValueError(
             f"{claim_kind}: field {field!r} must be an integer, got {value!r}"
         )
-    return int(value)
+    result = int(value)
+    if (minimum is not None and result < minimum) or (
+        maximum is not None and result > maximum
+    ):
+        raise ClaimValueError(
+            f"{claim_kind}: field {field!r} must be between {minimum} and "
+            f"{maximum}, got {result}"
+        )
+    return result
 
 
 @register_extractor(CLAIM_KIND_HOST)
@@ -95,7 +110,7 @@ def _extract_network(payload: dict[str, Any], evidence: str) -> list[Fact]:
     """
     host = _string_field(payload, "host", CLAIM_KIND_NETWORK)
     protocol = _string_field(payload, "protocol", CLAIM_KIND_NETWORK).lower()
-    port = _int_field(payload, "port", CLAIM_KIND_NETWORK)
+    port = _int_field(payload, "port", CLAIM_KIND_NETWORK, minimum=0, maximum=65535)
     allowed_from = _string_field(payload, "allowed_from", CLAIM_KIND_NETWORK)
     facts = []
     if host and protocol and port is not None:
@@ -179,6 +194,11 @@ def _extract_vuln_severity(payload: dict[str, Any], evidence: str) -> list[Fact]
     """
     host = _string_field(payload, "host", CLAIM_KIND_VULN_SEVERITY)
     severity = _string_field(payload, "severity", CLAIM_KIND_VULN_SEVERITY).strip().upper()
+    if severity and severity not in {"CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE", "UNKNOWN"}:
+        raise ClaimValueError(
+            f"{CLAIM_KIND_VULN_SEVERITY}: field 'severity' must be one of "
+            f"CRITICAL, HIGH, MEDIUM, LOW, NONE, UNKNOWN, got {severity!r}"
+        )
     facts = []
     if host and severity and severity != "UNKNOWN":
         facts.append(Fact(host, "vulnSeverity", severity, (CLAIM_KIND_VULN_SEVERITY,)))

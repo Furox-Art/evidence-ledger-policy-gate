@@ -295,13 +295,21 @@ def _version_in_range(version: str | None, start: str | None, end: str | None) -
 
 
 def _matches_service(entry: ServiceEntry, service: str) -> bool:
-    """Case-insensitive substring match of the service name against patterns."""
+    """Case-insensitive service match on alphanumeric boundaries.
+
+    A pattern only matches when it is not fused to other alphanumerics:
+    "elastic" must not claim "ElasticBeanstalk", while "openssh" still
+    matches inside an SSH banner like "SSH-2.0-OpenSSH_8.9p1".
+    """
     needle = service.strip().lower()
     if not needle:
         return False
     if needle == entry.service.lower():
         return True
-    return any(pattern in needle for pattern in entry.patterns)
+    return any(
+        re.search(rf"(?<![a-z0-9]){re.escape(pattern.lower())}(?![a-z0-9])", needle)
+        for pattern in entry.patterns
+    )
 
 
 def cves_for_service(service: str, version: str | None = None) -> list[str]:

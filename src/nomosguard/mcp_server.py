@@ -501,11 +501,12 @@ class NomosGuardSession:
                 "denied": True,
                 "reason": f"uninterpretable claim: {exc}",
             }
+        base_fact_count = len(engine.facts)
         summary = engine.derive()
         lines = [
             f"Ledger: {detail}",
-            f"Base facts: {len([f for f in engine.facts if not f.sources])}",
-            f"Derived facts: {len([f for f in engine.facts if f.sources])}",
+            f"Base facts: {base_fact_count}",
+            f"Derived facts: {summary['new_facts']}",
             f"Rules fired: {summary['rules_fired']}",
             f"Gate decision: {decision['decision']} ({decision['reason']})",
         ]
