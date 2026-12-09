@@ -1,7 +1,8 @@
 """``nomosguard`` command line: deterministic ingest and outbound-traffic watch.
 
-Only the watch subcommands live here (the ingest tool keeps its own
-``nomosguard-ingest`` entry point). Every command prints machine-readable JSON;
+Only the watch subcommands live here (the ingest CLI lives in
+``nomosguard.ingest.cli``; no separate ``nomosguard-ingest`` console script
+is installed). Every command prints machine-readable JSON;
 exit codes distinguish "verified", "silent/incomplete" and "unverified".
 """
 
@@ -151,7 +152,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         if not installed:
             return _error(
                 f"CA trust installation failed: {trust_detail}; the watch was NOT "
-                "started (run with --no-install-ca to trust the CA manually)"
+                "started (omit --install-ca to start without installing trust, "
+                "and trust the CA manually)"
             )
         write_trust_marker(
             root,

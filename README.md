@@ -262,9 +262,15 @@ rules, gate = load_policy("policy.json", expected_digest=pin)   # mismatch => Po
 
 ```bash
 python -m nomosguard.ingest.cli log.jsonl \
-    --policy default_policy.json \
+    --policy examples/default_policy.json \
     --policy-digest @examples/policy_digests.txt
 ```
+
+Ingest adapters: `--log-kind toolcall|vuln|policy` selects the record
+adapter; `--security` selects the built-in security rule set instead of a
+`--policy` file (the two cannot be combined); `--ledger-digest` pins the
+ledger by digest. The MCP stdio server accepts the same `--ledger-digest`,
+which requires `--ledger`.
 
 An unknown `format` / `format_version` is refused: this tool will not
 apply a policy written for another dialect. `examples/default_policy.json`
@@ -398,6 +404,9 @@ Both publishers fire on a published GitHub Release, and both skip prereleases.
   `pyproject.toml`, runs `node --check npm/bin/nomosguard.cjs` and
   `npm pack --dry-run --json`, then publishes with
   `npm publish --provenance --access public` over OIDC trusted publishing.
+- **Signed release archive** (`.github/workflows/sign-release.yml`) runs after
+  a successful publish and attaches a cosign-signed source archive
+  (`.tar.gz` plus its `.sigstore` bundle) to the GitHub Release.
 
 Both require the release commit to be an ancestor of `origin/main`.
 

@@ -12,7 +12,8 @@ policy gate fails closed. A way around any of those is a security issue.
 | `< 0.7` | No |
 
 The current source version is `0.7.13`, declared consistently in
-`pyproject.toml`, `SKILL.md`, and `nomosguard.__version__`. Reproduce a
+`pyproject.toml`, `package.json`, `SKILL.md`, `CITATION.cff`, `CHANGELOG.md`,
+`README.md`, and `nomosguard.__version__`. Reproduce a
 suspected problem against the latest `0.7.x` source before reporting it.
 
 ## Reporting a vulnerability

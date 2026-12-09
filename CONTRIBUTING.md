@@ -30,12 +30,12 @@ strict, and most of them are enforced by tests rather than by review.
 
 ## Set up a development environment
 
-Python 3.10 or newer is required; CI runs 3.10, 3.11, 3.12, and 3.13 on Linux,
+Python 3.11 or newer is required; CI runs 3.11, 3.12, and 3.13 on Linux,
 plus 3.12 on Windows.
 
 ```bash
 git clone https://github.com/Furox-Art/evidence-ledger-policy-gate.git
-cd nomosguard
+cd evidence-ledger-policy-gate
 python -m pip install -e ".[dev]"
 ```
 
@@ -88,8 +88,9 @@ python -m pip install "ruff==0.17.0"
 ruff check .
 ```
 
-There is no separate type-check step in CI. Do not document one or add a badge
-for it.
+CI also runs a separate type-check workflow
+(`.github/workflows/typecheck.yml`, pinned `mypy==2.4.0` strict ratchet);
+run the same pinned mypy locally before submitting type-touching changes.
 
 ## Changing behaviour
 
@@ -117,9 +118,10 @@ change preserves the invariants are more useful than a summary of the diff.
   [`CHANGELOG.md`](CHANGELOG.md), following the existing Keep a Changelog
   format.
 - Do **not** bump the version in a normal pull request. The version is declared
-  in three places — `pyproject.toml`, the `SKILL.md` front matter, and
-  `nomosguard.__version__` in `src/nomosguard/__init__.py` — and release
-  changes update all three together.
+  in `pyproject.toml`, `src/nomosguard/__init__.py` (`nomosguard.__version__`),
+  `package.json`, the `SKILL.md` front matter, `CITATION.cff`, `SECURITY.md`,
+  `README.md` and the `CHANGELOG.md` heading — and release changes update all
+  of them together.
 - For a change to a hash input, an export format, a policy format, or an error
   type, explain the compatibility impact and the migration path in the pull
   request.
@@ -135,8 +137,12 @@ runs the full suite against that installed wheel, and publishes to PyPI with
 trusted publishing (OIDC, `pypi` environment). There is no long-lived PyPI
 token in the workflow.
 
-Before publishing, update the changelog and the three version declarations
-listed above.
+Before publishing, update the changelog and every version declaration listed
+above. The npm workflow (`.github/workflows/npm-publish.yml`) then publishes
+the wrapper through npm trusted publishing after verifying the tag against
+both `package.json` and `pyproject.toml`, and `sign-release.yml` attaches a
+cosign-signed source archive to the GitHub Release after a successful
+publish.
 
 ## Where things live
 

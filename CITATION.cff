@@ -15,8 +15,8 @@ authors:
 version: 0.7.13
 date-released: "2026-12-05"
 license: Apache-2.0
-repository-code: "https://github.com/Furox-Art/nomosguard"
-url: "https://github.com/Furox-Art/nomosguard"
+repository-code: "https://github.com/Furox-Art/evidence-ledger-policy-gate"
+url: "https://github.com/Furox-Art/evidence-ledger-policy-gate"
 keywords:
   - security
   - evidence ledger

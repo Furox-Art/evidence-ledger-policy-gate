@@ -24,7 +24,7 @@ unless an allowlist-gated executor is explicitly enabled.
 ## Install
 
 ```bash
-pip install nomosguard
+pip install evidence-ledger-policy-gate
 ```
 
 The MCP stdio server runs with:

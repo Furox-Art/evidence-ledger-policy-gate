@@ -92,8 +92,12 @@ fact.
 
 - Analysis and decision layer, not a packet filter or IDS
 - Benchmark corpora are synthetic-but-realistic; no real-world telemetry
-- v1 covers tool-call, vulnerability, policy, host, network, privilege
-  evidence classes; real-time enforcement is out of scope
+- v1 covers tool-call, vulnerability, policy, host, network, privilege,
+  signature and temporal evidence classes
+- The traffic watch is a local loopback proxy: without `--enforcement` it
+  observes and records proxied agent API traffic; with `--enforcement` its
+  alerts become HTTP 403 blocks on those proxied requests only. It is not
+  host-wide packet filtering
 - A configured ledger path is loaded (chain verified) or the session
   refuses to start: it is never silently recreated empty. Starting a new
   ledger is an explicit opt-in (`create_if_missing=True` / `--create-ledger`)

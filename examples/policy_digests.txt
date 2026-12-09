@@ -1,7 +1,7 @@
 # Policy bundle digests: sha256 of each pinned policy file.
 #
 # Pin one at load time:
-#     python -m nomosguard.ingest.cli LOG.jsonl --policy default_policy.json \
+#     python -m nomosguard.ingest.cli LOG.jsonl --policy examples/default_policy.json \
 #         --policy-digest @examples/policy_digests.txt
 # or a single digest inline:
 #     --policy-digest sha256:<hex>

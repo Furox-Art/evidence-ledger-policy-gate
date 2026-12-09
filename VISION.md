@@ -59,7 +59,7 @@ reproducible.
 | Rule engine | Derive attack/access paths from evidence via logical rules | Fully deterministic |
 | Hypothesis tracker | Keep multiple candidate paths alive; revive rejected ones on new evidence | Fully deterministic |
 | Policy gate | ALLOW/ALERT/BLOCK decision, fail-closed, with derivation chain | Fully deterministic |
-| MCP tools | Expose `evidence_ingest`, `assert_claim`, `derive_paths`, `evaluate`, `decide`, `explain` to agents | Deterministic wrappers |
+| MCP tools | Expose `evidence_ingest`, `assert_claim`, `derive_paths`, `decide`, `explain` to agents | Deterministic wrappers |
 | Agent skill | Behavioral contract: when to invoke the deterministic chain vs. narrate | Skill, not decision-maker |
 
 ## 4. Scope and first-release boundary
@@ -113,7 +113,7 @@ what gets built first, and everything else composes around it.
 
 ## 7. Success criteria for v1
 
-1. Core runs in CI with zero dependencies (`pip install nomosguard` → tests green).
+1. Core runs in CI with zero dependencies (`pip install evidence-ledger-policy-gate` → tests green).
 2. A tool-call ingestion → derivation → gate demo reproduces from committed inputs.
 3. Every published number comes from an actual run, never hand-computed.
 4. An agent skill (SKILL.md + reference controller) that agents can load,
