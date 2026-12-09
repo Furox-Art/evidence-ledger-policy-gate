@@ -289,8 +289,8 @@ def test_severity_vocabulary_validated() -> None:
 def test_vuln_jsonl_rejects_malformed_cve_ids(cve: str) -> None:
     import json as _json
 
-    from nomosguard.ingest.vuln_jsonl import parse_vuln_line
     from nomosguard.ingest.toolcall_jsonl import IngestError
+    from nomosguard.ingest.vuln_jsonl import parse_vuln_line
 
     line = _json.dumps({"component": "x", "cve": cve, "severity": "high"})
     with pytest.raises(IngestError):
