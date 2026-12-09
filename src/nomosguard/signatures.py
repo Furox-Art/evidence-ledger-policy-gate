@@ -300,6 +300,10 @@ def _captures_for(line: str, sig: Signature) -> tuple[str, ...]:
     """
     captured: list[str] = []
     for field_pattern, value_pattern in sig.detection:
+        if field_pattern.startswith("field:"):
+            field_value = _extract_field_value(line, field_pattern[len("field:"):])
+            if field_value is not None:
+                captured.append(field_value)
         for pattern in (field_pattern, value_pattern):
             m = re.search(pattern, line)
             if m is not None and m.groups():

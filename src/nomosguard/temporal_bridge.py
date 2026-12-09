@@ -132,6 +132,19 @@ def _extract_exfil_burst(payload: dict[str, Any], evidence: str) -> list[Fact]:
     return facts
 
 
+def _temporal_extractor(rule: TemporalRule):
+    """Build the claim->fact extractor for one temporal rule (any rule set)."""
+    kind = f"{CLAIM_KIND_PREFIX}{rule.name}"
+
+    def extract(payload: dict[str, Any], evidence: str) -> list[Fact]:
+        actor = _string_field(payload, "subject", kind)
+        if actor and actor.strip():
+            return [Fact(actor, rule.fact_relation, rule.fact_object, (kind,))]
+        return []
+
+    return extract
+
+
 def run_temporal_into_ledger(
     lines: list[str],
     rules: list[TemporalRule] | None = None,
@@ -150,6 +163,8 @@ def run_temporal_into_ledger(
         ledger = EvidenceLedger()
     if rules is None:
         rules = default_temporal_rules()
+    for rule in rules:
+        register_extractor(f"{CLAIM_KIND_PREFIX}{rule.name}")(_temporal_extractor(rule))
     result = evaluate_temporal(lines, rules)
     for claim in temporal_claims(result):
         ledger.append(claim)

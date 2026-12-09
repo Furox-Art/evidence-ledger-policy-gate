@@ -210,6 +210,8 @@ def _extract_signature_claim(
 # unknown id simply finds no registered extractor and yields no facts:
 # that is the engine's existing contract for unrecognised claim kinds,
 # and it is why the robustness test below uses the extractor directly.
+# run_signatures_into_ledger registers each supplied signature before
+# appending, so custom signatures resolve through the same path.
 for _sig in builtin_signatures():
     register_extractor(claim_kind(_sig.id))(_extract_signature_claim)
 
@@ -228,6 +230,8 @@ def run_signatures_into_ledger(
 
     if ledger is None:
         ledger = EvidenceLedger()
+    for sig in sigs:
+        register_extractor(claim_kind(sig.id))(_extract_signature_claim)
     matches = match_all(lines, sigs)
     for claim in signature_claims(lines, sigs, matches):
         ledger.append(claim)

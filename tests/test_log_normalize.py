@@ -150,7 +150,7 @@ class TestGelf:
             ' "short_message": "failed password for admin", "_src_ip": "203.0.113.77"}'
         )
         assert r is not None
-        assert re.match(r"^\d{2}:\d{2}:\d{2}$", r.time)
+        assert r.time == "2024-10-09T09:34:02Z"
         assert r.src_ip == "203.0.113.77"
         assert "failed password" in r.keywords
 

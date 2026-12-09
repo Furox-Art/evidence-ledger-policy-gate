@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 # -- the normalized shape ------------------------------------------------------
 # A normalized line always begins with a bracketed time, then a category,
@@ -82,6 +83,33 @@ def _canonical_time(text: str) -> str:
     if m:
         return m.group(1)
     return "00:00:00"
+
+
+def _canonical_timestamp(raw: str) -> str:
+    """Canonical bracket timestamp, keeping the date when the source has one.
+
+    Epoch and ISO timestamps become ``YYYY-MM-DDTHH:MM:SSZ`` so temporal
+    rules compare absolute instants (including across midnight); time-only
+    values keep the ``HH:MM:SS`` shape.
+    """
+    text = raw.strip()
+    if re.fullmatch(r"\d{9,13}(\.\d+)?", text):
+        value = float(text)
+        epoch = value / 1000 if value > 10_000_000_000 else value
+        try:
+            return datetime.fromtimestamp(epoch, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (OSError, OverflowError, ValueError):
+            pass
+    if re.match(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}", text):
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+        else:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _canonical_time(text)
 
 
 def _pick_time(text: str) -> str:
@@ -179,7 +207,7 @@ def normalize_json(line: str) -> NormalizedLine | None:
     dbytes = str(rec.get("bytes_out") or rec.get("dbytes") or rec.get("out_bytes") or "")
     msg = " ".join(str(v) for v in rec.values() if isinstance(v, str))
     return NormalizedLine(
-        time=ts or _pick_time(line), category=cat,
+        time=_canonical_timestamp(ts) if ts else _pick_time(line), category=cat,
         src_ip=src, dst_ip=dst, dbytes=dbytes, keywords=_keywords(msg),
     )
 
@@ -201,7 +229,7 @@ def normalize_kv(line: str) -> NormalizedLine | None:
         dport = kvs.get("dport", "")
     cat = kvs.get("action", kvs.get("category", kvs.get("event", "kv")))
     return NormalizedLine(
-        time=kvs.get("time", _pick_time(line)), category=cat,
+        time=_canonical_timestamp(kvs["time"]) if "time" in kvs else _pick_time(line), category=cat,
         src_ip=src, src_port=sport, dst_ip=dst, dst_port=dport,
         dbytes=kvs.get("dbytes", ""), keywords=_keywords(line),
     )
@@ -252,24 +280,16 @@ def normalize_gelf(line: str) -> NormalizedLine | None:
     if not isinstance(rec, dict) or "version" not in rec or "host" not in rec:
         return None  # JSON but not GELF
     ts = str(rec.get("timestamp", ""))
-    if ts and ts.replace(".", "").isdigit():
-        # GELF timestamps are Unix epoch (float seconds)
-        import datetime
-        try:
-            ts = datetime.datetime.fromtimestamp(
-                float(ts), tz=datetime.UTC
-            ).strftime("%H:%M:%S")
-        except (ValueError, OSError, OverflowError):
-            # Keep the raw timestamp when it cannot be converted.
-            pass
+    if ts:
+        ts = _canonical_timestamp(ts)
     cat = str(rec.get("facility") or rec.get("_event") or "gelf")
     src = str(rec.get("_src_ip") or rec.get("_source_ip") or "")
     dst = str(rec.get("_dst_ip") or rec.get("_dest_ip") or "")
     dbytes = str(rec.get("_bytes_out") or rec.get("_dbytes") or "")
     msg = str(rec.get("short_message", "")) + " " + str(rec.get("full_message", ""))
-    # the timestamp is already converted to HH:MM:SS above (epoch -> UTC)
+    # the timestamp is already canonicalised above (epoch/ISO -> ISO-Z, else HH:MM:SS)
     return NormalizedLine(
-        time=ts if re.match(r"^\d{2}:\d{2}:\d{2}$", ts) else _canonical_time(ts),
+        time=ts or _canonical_time(ts),
         category=cat,
         src_ip=src, dst_ip=dst, dbytes=dbytes, keywords=_keywords(msg),
     )

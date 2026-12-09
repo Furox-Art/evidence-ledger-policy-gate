@@ -245,3 +245,85 @@ def test_split_authority_rejects_ipv6_junk_and_empty_port() -> None:
     assert _split_authority("[::1]:8443") == ("::1", 8443)
     assert _split_authority("[::1]") == ("::1", 443)
 
+
+def test_normalize_json_epoch_becomes_iso_bracket() -> None:
+    import json as _json
+
+    from nomosguard.log_normalize import normalize_line
+
+    line = _json.dumps({"timestamp": 1700000000, "event": "auth", "src_ip": "203.0.113.77", "msg": "failed password"})
+    normalized = normalize_line(line)
+    assert normalized is not None
+    assert normalized.render().startswith("[2023-11-14T22:13:20Z] ")
+
+
+def test_temporal_bracket_epoch_and_invalid_time() -> None:
+    from nomosguard.temporal import _to_seconds
+
+    assert _to_seconds("[1700000000] x") == 1700000000
+    assert _to_seconds("[99:99:99] x") is None
+
+
+def test_normalized_epoch_failed_logins_across_midnight_fire_brute_force() -> None:
+    import json as _json
+
+    from nomosguard.log_normalize import normalize_logs
+    from nomosguard.temporal import default_temporal_rules, evaluate_temporal
+
+    base = 1700006396  # 2023-11-14T23:59:56Z; +2s steps cross midnight
+    lines = [
+        _json.dumps({"timestamp": base + i * 2, "src_ip": "203.0.113.77:1234", "msg": "failed password"})
+        for i in range(6)
+    ]
+    result = evaluate_temporal(normalize_logs(lines), default_temporal_rules())
+    assert ("203.0.113.77", "bruteForceDetected", "brute_force") in result.facts
+
+
+def test_custom_temporal_rule_yields_engine_fact() -> None:
+    from nomosguard.rules import RuleEngine
+    from nomosguard.temporal import TemporalRule
+    from nomosguard.temporal_bridge import run_temporal_into_ledger
+
+    rule = TemporalRule(
+        name="login_storm", group_by=r"src=(\S+?):", match=r"failed",
+        threshold=2, window_s=60, fact_relation="loginStorm", fact_object="storm",
+    )
+    lines = [
+        "[08:00:00] auth: src=1.1.1.1:1111 failed password",
+        "[08:00:10] auth: src=1.1.1.1:1111 failed password",
+    ]
+    ledger, _result = run_temporal_into_ledger(lines, [rule])
+    engine = RuleEngine()
+    engine.add_facts_from_ledger(ledger)
+    assert ("1.1.1.1", "loginStorm", "storm") in {(f.subject, f.relation, f.object) for f in engine.facts}
+
+
+def test_custom_signature_yields_engine_facts() -> None:
+    from nomosguard.rules import RuleEngine
+    from nomosguard.signature_bridge import run_signatures_into_ledger
+    from nomosguard.signatures import Signature
+
+    sig = Signature(
+        id="ACME-1", title="Custom ACME signature", level="critical",
+        detection=(("failed", "ACME"),),
+    )
+    ledger, _matches = run_signatures_into_ledger(
+        ["src=1.2.3.4:99 failed ACME probe"], [sig])
+    engine = RuleEngine()
+    engine.add_facts_from_ledger(ledger)
+    triples = {(f.subject, f.relation, f.object) for f in engine.facts}
+    assert ("1.2.3.4", "signatureMatched", "ACME-1") in triples
+    assert ("1.2.3.4", "maliciousActivity", "Custom ACME signature") in triples
+
+
+def test_field_scoped_signature_captures_field_value() -> None:
+    from nomosguard.signatures import Signature, match_all
+
+    sig = Signature(
+        id="ACME-2", title="Field capture", level="medium",
+        detection=(("field:eventid", "4625"),),
+    )
+    matches = match_all(["src=1.2.3.4 eventid=4625 failed password"], [sig])
+    assert len(matches) == 1
+    assert matches[0].captured == ("4625",)
+

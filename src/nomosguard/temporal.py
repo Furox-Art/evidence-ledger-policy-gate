@@ -24,7 +24,7 @@ from typing import Any
 _TS_PATTERNS = [
     re.compile(r"\[(\d{2}):(\d{2}):(\d{2})\]"),          # [08:14:02]
     re.compile(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})"),  # ISO
-    re.compile(r"^(\d{9,13})(?:\s|$|\|)"),                  # epoch seconds
+    re.compile(r"(?:^|\[)(\d{9,13})(?:\]|\s|$|\|)"),  # epoch seconds, optionally bracketed
 ]
 
 
@@ -37,6 +37,8 @@ def _to_seconds(line: str) -> int | None:
         groups = m.groups()
         if len(groups) == 3:  # HH:MM:SS
             h, mi, s = (int(g) for g in groups)
+            if h > 23 or mi > 59 or s > 59:
+                continue
             return h * 3600 + mi * 60 + s
         if len(groups) == 6:  # ISO
             import datetime
