@@ -8,8 +8,6 @@ bruteForceDetected fact as a canonical one.
 
 from __future__ import annotations
 
-import re
-
 from nomosguard.log_normalize import (
     normalize_cef,
     normalize_json,

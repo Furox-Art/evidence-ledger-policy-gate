@@ -102,7 +102,7 @@ def _canonical_timestamp(raw: str) -> str:
             pass
     if re.match(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}", text):
         try:
-            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(text)
         except ValueError:
             pass
         else:
