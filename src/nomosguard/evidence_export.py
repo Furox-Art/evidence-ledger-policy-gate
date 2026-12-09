@@ -55,6 +55,7 @@ from .ledger import (
     EvidenceLedger,
     LedgerEntry,
     UnevidencedClaimError,
+    _is_utc_timestamp,
     _strict_loads,
 )
 
@@ -222,8 +223,11 @@ def _validate_structure(bundle: Any, *, where: str) -> dict[str, Any]:
             f"{where}: missing {EXPORT_FORMAT!r} header "
             f"(got {bundle.get('format')!r})"
         )
+    unknown_top = set(bundle) - {"format", "format_version", "metadata", "entries", "digest"}
+    if unknown_top:
+        raise ExportError(f"{where}: unknown top-level field(s) {sorted(unknown_top)}")
     version = bundle.get("format_version")
-    if version != EXPORT_FORMAT_VERSION:
+    if not isinstance(version, int) or isinstance(version, bool) or version != EXPORT_FORMAT_VERSION:
         raise ExportError(
             f"{where}: unsupported export format version {version!r} "
             f"(expected {EXPORT_FORMAT_VERSION})"
@@ -233,6 +237,11 @@ def _validate_structure(bundle: Any, *, where: str) -> dict[str, Any]:
     metadata = bundle.get("metadata")
     if not isinstance(metadata, dict):
         raise ExportError(f"{where}: export bundle must carry a metadata object")
+    unknown_meta = set(metadata) - {
+        "timestamp_format", "timestamps", "entry_count", "digest_algorithm", "digest_scope",
+    }
+    if unknown_meta:
+        raise ExportError(f"{where}: unknown metadata field(s) {sorted(unknown_meta)}")
     if metadata.get("timestamp_format") != TIMESTAMP_FORMAT:
         raise ExportError(
             f"{where}: metadata.timestamp_format must be {TIMESTAMP_FORMAT!r}, "
@@ -305,7 +314,7 @@ def verify_export_bundle(bundle: Any) -> str:
             f"unexpected {sorted(set(timestamps) - expected_seqs)}"
         )
     for seq, timestamp in timestamps.items():
-        if not isinstance(timestamp, str) or not TIMESTAMP_RE.match(timestamp):
+        if not _is_utc_timestamp(timestamp):
             raise ExportError(
                 f"metadata.timestamps[{seq}] is not in the pinned "
                 f"{TIMESTAMP_FORMAT} format: {timestamp!r}"

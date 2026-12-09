@@ -275,8 +275,11 @@ class NomosGuardSession:
             # unknown policy effect, an unreadable value) is evidence the
             # session cannot reason over: deny, and name the claim.
             return self._denied(f"uninterpretable claim: {exc}")
-        engine.derive()
-        result = gate.evaluate_with_fallback(engine)
+        try:
+            engine.derive()
+            result = gate.evaluate_with_fallback(engine)
+        except GateDenied as exc:
+            return self._denied(str(exc))
         result["denied"] = False
         result["ledger_verified"] = self.ledger.verify()[0]
         return result

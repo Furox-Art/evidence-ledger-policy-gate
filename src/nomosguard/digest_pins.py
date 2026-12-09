@@ -35,7 +35,7 @@ def resolve_digest_pin(pin: str | None, *, noun: str = "policy") -> str | None:
     if not pin.startswith("@"):
         if re.fullmatch(r"sha256:[0-9a-fA-F]{64}", pin) is None:
             raise DigestPinError(f"{noun} digest pin must be sha256:<64 hexadecimal digits>")
-        return pin
+        return pin.lower()
     manifest_ref = pin[1:]
     name: str | None = None
     # A ":" may also be a Windows drive letter (C:\...), so the split is
@@ -45,8 +45,13 @@ def resolve_digest_pin(pin: str | None, *, noun: str = "policy") -> str | None:
         if Path(head).is_file():
             manifest_ref, name = head, tail
     manifest = Path(manifest_ref)
+    try:
+        manifest_text = manifest.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise DigestPinError(
+            f"{noun} digest manifest cannot be read: {manifest}: {exc}") from exc
     entries: dict[str, str] = {}
-    for lineno, line in enumerate(manifest.read_text(encoding="utf-8").splitlines(), 1):
+    for lineno, line in enumerate(manifest_text.splitlines(), 1):
         stripped = line.partition("#")[0].strip()
         if not stripped:
             continue
@@ -61,7 +66,7 @@ def resolve_digest_pin(pin: str | None, *, noun: str = "policy") -> str | None:
             raise DigestPinError(
                 f"{noun} digest manifest {manifest}:{lineno}: duplicate entry {entry_name!r}"
             )
-        entries[entry_name] = digest
+        entries[entry_name] = digest.lower()
     if not entries:
         raise DigestPinError(f"{noun} digest manifest is empty: {manifest}")
     if name is not None:

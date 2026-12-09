@@ -182,6 +182,8 @@ class Executor:
         self.enabled = enabled
 
     def execute(self, command: ContainmentCommand) -> dict[str, Any]:
+        if not command.argv:
+            return {"executed": False, "reason": "empty command argv"}
         if not self.enabled:
             return {"executed": False, "reason": "executor disabled (dry-run)"}
         if command.argv[0] not in self.allowlist:

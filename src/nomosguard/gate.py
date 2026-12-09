@@ -18,7 +18,7 @@ The fail-closed discipline (the whole point of the project):
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any
 
@@ -109,7 +109,14 @@ class PolicyGate:
         policy_rules: list[PolicyRule],
         fallback: Decision | str = Decision.BLOCK,
     ) -> None:
-        self.policy_rules = list(policy_rules)
+        self.policy_rules = [
+            replace(
+                rule,
+                decision=resolve_decision(
+                    rule.decision, field=f"policy rule {rule.name!r} decision"),
+            )
+            for rule in policy_rules
+        ]
         # Resolved once, loudly: an unknown fallback is a GateDenied at
         # construction time, not a silently different decision later.
         self.fallback = resolve_decision(fallback, field="fallback")

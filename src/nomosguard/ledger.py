@@ -14,6 +14,7 @@ Design rules (enforced here, not by convention):
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import json
@@ -101,15 +102,18 @@ def _invalid_json_constant(value: str) -> None:
 
 
 def _strict_loads(source: str) -> Any:
-    value = json.loads(
-        source,
-        object_pairs_hook=_unique_json_fields,
-        parse_float=_finite_json_float,
-        parse_constant=_invalid_json_constant,
-    )
-    # A JSON escape can decode into an invalid Unicode surrogate. Reject
-    # before a later canonical hash unexpectedly raises UnicodeEncodeError.
-    json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    try:
+        value = json.loads(
+            source,
+            object_pairs_hook=_unique_json_fields,
+            parse_float=_finite_json_float,
+            parse_constant=_invalid_json_constant,
+        )
+        # A JSON escape can decode into an invalid Unicode surrogate. Reject
+        # before a later canonical hash unexpectedly raises UnicodeEncodeError.
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except RecursionError as exc:
+        raise ValueError("JSON nesting exceeds the maximum supported depth") from exc
     return value
 
 
@@ -197,6 +201,12 @@ class Claim:
     kind: str
     payload: dict[str, Any]
     evidence: str
+
+    def __post_init__(self) -> None:
+        # A frozen dataclass over a mutable dict is only frozen by
+        # convention: without a copy, the caller can mutate the payload
+        # after construction/append and silently rewrite a committed entry.
+        object.__setattr__(self, "payload", copy.deepcopy(self.payload))
 
     def validate(self) -> None:
         if not isinstance(self.kind, str) or not self.kind.strip():
@@ -586,7 +596,7 @@ class EvidenceLedger:
             if header.get("format") != "nomosguard-ledger":
                 raise LedgerFileError("missing nomosguard-ledger header")
             version = header.get("format_version")
-            if version != LEDGER_FORMAT_VERSION:
+            if not isinstance(version, int) or isinstance(version, bool) or version != LEDGER_FORMAT_VERSION:
                 raise LedgerFileError(
                     f"unsupported ledger format version {version!r} "
                     f"(expected {LEDGER_FORMAT_VERSION})"
@@ -624,6 +634,12 @@ class EvidenceLedger:
                 if missing:
                     raise LedgerFileError(
                         f"entry {i} has a malformed claim: missing {missing}"
+                    )
+                unknown_claim = set(claim_data) - {"kind", "payload", "evidence"}
+                if unknown_claim:
+                    raise LedgerFileError(
+                        f"entry {i} has a malformed claim: unknown field(s) "
+                        f"{sorted(unknown_claim)}"
                     )
                 try:
                     claim = Claim(
