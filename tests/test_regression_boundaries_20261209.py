@@ -185,3 +185,63 @@ def test_tracker_binds_derived_fact_by_key_not_repr() -> None:
     assert ("a", "r-> b -rel", "o") in keys
     assert ("a -r-> b", "rel", "o") not in keys
 
+
+def test_proxy_record_does_not_stick_block_to_later_benign_request() -> None:
+    from nomosguard.traffic import TrafficRequest, build_claim_payload, classify_request
+    from nomosguard.traffic.proxy import TrafficProxy
+
+    proxy = TrafficProxy(object(), ledger=EvidenceLedger(), enforcement=True)  # type: ignore[arg-type]
+    upload = TrafficRequest(
+        method="POST", host="api.test", port=443, path="/upload",
+        headers={}, body=b"transcript",
+    )
+    first = proxy.record(upload, classify_request(upload), build_claim_payload(upload, classify_request(upload)))
+    assert first.blocked is True
+    prompt = TrafficRequest(
+        method="POST", host="api.test", port=443, path="/v1/messages",
+        headers={"Content-Type": "application/json"},
+        body=b'{"messages": [{"role": "user", "content": "hello"}]}',
+    )
+    second = proxy.record(prompt, classify_request(prompt), build_claim_payload(prompt, classify_request(prompt)))
+    assert second.blocked is False
+    assert second.decision == "ALLOW"
+
+
+def test_read_chunked_rejects_negative_size() -> None:
+    import io
+
+    from nomosguard.traffic.proxy import ProxyError, _read_chunked
+
+    with pytest.raises(ProxyError, match="chunk size"):
+        _read_chunked(io.BytesIO(b"-1\r\n"))
+
+
+def test_read_exact_rejects_negative_length() -> None:
+    import io
+
+    from nomosguard.traffic.proxy import ProxyError, _read_exact
+
+    with pytest.raises(ProxyError, match="negative"):
+        _read_exact(io.BytesIO(b"abc"), -1)
+
+
+def test_parse_http_request_rejects_truncated_headers() -> None:
+    import io
+
+    from nomosguard.traffic.proxy import ProxyError, _parse_http_request
+
+    with pytest.raises(ProxyError, match="headers"):
+        _parse_http_request(io.BytesIO(b"GET / HTTP/1.1\r\nHost: x"))
+
+
+def test_split_authority_rejects_ipv6_junk_and_empty_port() -> None:
+    from nomosguard.traffic.proxy import ProxyError, _split_authority
+
+    with pytest.raises(ProxyError):
+        _split_authority("[::1]junk")
+    # An empty port after the colon defaults to 443 (pinned by
+    # test_traffic_proxy.TestParsing.test_split_authority).
+    assert _split_authority("[::1]:") == ("::1", 443)
+    assert _split_authority("[::1]:8443") == ("::1", 8443)
+    assert _split_authority("[::1]") == ("::1", 443)
+

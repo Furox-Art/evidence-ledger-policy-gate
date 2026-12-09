@@ -29,7 +29,7 @@ from typing import Any, BinaryIO
 from ..constants import CLAIM_KIND_TRAFFIC_REQUEST, traffic_policy
 from ..gate import Decision, PolicyGate
 from ..ledger import Claim, EvidenceLedger
-from ..rules import RuleEngine
+from ..rules import RuleEngine, _extract_facts
 from .certs import CertificateAuthority, CertificateError
 from .classify import (
     TrafficClassification,
@@ -83,6 +83,8 @@ def _read_until(rfile: BinaryIO, marker: bytes, limit: int, *, what: str) -> byt
 
 
 def _read_exact(rfile: BinaryIO, length: int) -> bytes:
+    if length < 0:
+        raise ProxyError("negative read length")
     chunks: list[bytes] = []
     remaining = length
     while remaining:
@@ -106,6 +108,8 @@ def _read_chunked(rfile: BinaryIO) -> bytes:
             size = int(size_text, 16)
         except ValueError as exc:
             raise ProxyError("invalid chunk size") from exc
+        if size < 0:
+            raise ProxyError("invalid chunk size")
         if size == 0:
             while True:
                 trailer = rfile.readline(MAX_HEADER_BYTES)
@@ -124,6 +128,8 @@ def _parse_http_request(rfile: BinaryIO) -> tuple[str, str, dict[str, str], byte
     head = _read_until(rfile, b"\r\n\r\n", MAX_HEADER_BYTES, what="request headers")
     if not head:
         return None
+    if not head.endswith(b"\r\n\r\n"):
+        raise ProxyError("request headers ended before the header terminator")
     lines = head[:-4].decode("latin-1").split("\r\n")
     if not lines or not lines[0]:
         raise ProxyError("empty request line")
@@ -166,10 +172,15 @@ def _split_authority(authority: str) -> tuple[str, int]:
             raise ProxyError("malformed IPv6 authority")
         host = value[1:end]
         rest = value[end + 1:]
-        try:
-            port = int(rest[1:]) if rest.startswith(":") and rest[1:] else 443
-        except ValueError as exc:
-            raise ProxyError("invalid CONNECT port") from exc
+        if rest == "":
+            port = 443
+        elif rest.startswith(":"):
+            try:
+                port = int(rest[1:]) if rest[1:] else 443
+            except ValueError as exc:
+                raise ProxyError("invalid CONNECT port") from exc
+        else:
+            raise ProxyError("malformed IPv6 authority")
     elif ":" in value:
         host, port_text = value.rsplit(":", 1)
         try:
@@ -268,6 +279,7 @@ class TrafficProxy:
         self.upstream_map = dict(upstream_map or {})
         self.upstream_ca = Path(upstream_ca) if upstream_ca is not None else None
         rules, gate_rules = traffic_policy(self.enforcement)
+        self.rules = rules
         self.engine = RuleEngine(rules=rules)
         self.engine.add_facts_from_ledger(self.ledger)
         self.gate = PolicyGate(policy_rules=gate_rules, fallback=Decision.BLOCK)
@@ -374,9 +386,16 @@ class TrafficProxy:
             entry = self.ledger.append(
                 Claim(kind=CLAIM_KIND_TRAFFIC_REQUEST, payload=payload, evidence=evidence)
             )
+            # Keep the cumulative engine primed for reporting, but decide
+            # THIS request on a fresh engine fed only its own claim: a
+            # blocked earlier request must not stick to every later one.
             self.engine.add_facts_from_ledger(self.ledger)
             self.engine.derive()
-            decision = self.gate.evaluate_with_fallback(self.engine)
+            request_engine = RuleEngine(rules=self.rules)
+            for fact in _extract_facts(entry.claim.kind, entry.claim.payload, entry.claim.evidence):
+                request_engine.add_fact(fact)
+            request_engine.derive()
+            decision = self.gate.evaluate_with_fallback(request_engine)
             decision_name = str(decision.get("decision", Decision.BLOCK.value))
             rule = str(decision.get("policy_rule", "FALLBACK"))
             blocked = self.enforcement and decision_name in {
