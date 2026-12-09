@@ -6,6 +6,8 @@ and that is the property under test.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from nomosguard.containment import (
@@ -91,9 +93,9 @@ class TestExecutor:
         assert "allowlist" in r["reason"]
 
     def test_allowlist_permits_listed(self):
-        ex = Executor(allowlist=("echo",), enabled=True)
+        ex = Executor(allowlist=(sys.executable,), enabled=True)
         cmd = ContainmentCommand(
-            argv=("echo", "contained"), description="test",
+            argv=(sys.executable, "-c", "print('contained')"), description="test",
             decision="REVOKE_ACCESS", subject="user1", policy_rule="p",
             chain=(), reversible=False,
         )
@@ -110,11 +112,11 @@ class TestExecutor:
         assert ex.undo(irreversible)["executed"] is False
 
     def test_undo_runs_undo_argv(self):
-        ex = Executor(allowlist=("echo",), enabled=True)
+        ex = Executor(allowlist=(sys.executable,), enabled=True)
         reversible = ContainmentCommand(
-            argv=("echo", "do"), description="d", decision="ISOLATE_HOST",
+            argv=(sys.executable, "-c", "print('do')"), description="d", decision="ISOLATE_HOST",
             subject="web01", policy_rule="p", chain=(), reversible=True,
-            undo=("echo", "undo"),
+            undo=(sys.executable, "-c", "print('undo')"),
         )
         r = ex.undo(reversible)
         assert r["executed"] is True
@@ -184,6 +186,6 @@ class TestUndoHonoursTheAllowlist:
         assert "allowlist" in r["reason"]
 
     def test_undo_inside_the_allowlist_runs(self):
-        ex = Executor(allowlist=("echo",), enabled=True)
-        r = ex.undo(self._reversible(("echo", "undo")))
+        ex = Executor(allowlist=(sys.executable,), enabled=True)
+        r = ex.undo(self._reversible((sys.executable, "-c", "print('undo')")))
         assert r["executed"] is True
