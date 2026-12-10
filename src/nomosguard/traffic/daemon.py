@@ -20,6 +20,7 @@ from types import FrameType
 from typing import Any
 
 from ..ledger import EvidenceLedger, LedgerFileError
+from ..rules import ClaimValueError
 from .certs import CertificateAuthority
 from .proxy import TrafficProxy
 from .watch import (
@@ -95,7 +96,7 @@ def run(
             session_id=session_id,
         )
         actual_port = proxy.start()
-    except (LedgerFileError, OSError, RuntimeError) as exc:
+    except (LedgerFileError, ClaimValueError, OSError, RuntimeError) as exc:
         write_state(
             root,
             {

@@ -255,7 +255,13 @@ def _parse_version(version: str | None) -> tuple[int, ...] | None:
         match = re.match(r"^(\d+)([a-z]?)$", chunk)
         if not match:
             break
-        parts.append(int(match.group(1)))
+        try:
+            parts.append(int(match.group(1)))
+        except ValueError:
+            # A >4300-digit component exceeds Python's int parsing limit:
+            # unparseable is unparseable — report no version (candidate-all)
+            # instead of raising out of a never-raises API.
+            return None
         # Only a trailing letter (1.0.1g) carries ordering weight; an
         # embedded one (1.0a.2) is a rebuild label we ignore.
         if match.group(2) and index == len(chunks) - 1:

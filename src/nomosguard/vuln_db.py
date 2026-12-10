@@ -42,8 +42,10 @@ severity rating scale:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -62,6 +64,9 @@ PUBLIC_RATE_LIMIT_REQUESTS = 5
 PUBLIC_MIN_INTERVAL_S = PUBLIC_RATE_LIMIT_WINDOW_S / PUBLIC_RATE_LIMIT_REQUESTS
 
 DEFAULT_TIMEOUT_S = 30.0
+
+#: Hard cap on one NVD response body read into memory.
+MAX_NVD_RESPONSE_BYTES = 16 * 1024 * 1024
 
 #: Default cache staleness policy: 7 days. CVE data changes slowly
 #: (new CVEs appear; scores are occasionally revised), so a week is a
@@ -107,8 +112,17 @@ def severity_for_score(score: float | None) -> str:
         return SEVERITY_UNKNOWN
     if not isinstance(score, (int, float)) or isinstance(score, bool):
         return SEVERITY_UNKNOWN
+    try:
+        numeric = float(score)
+    except OverflowError:
+        return SEVERITY_UNKNOWN
+    if not math.isfinite(numeric) or numeric < 0.0 or numeric > 10.0:
+        # The qualitative bands cap at 10.0; an out-of-band score is bad
+        # data, not a CRITICAL finding. inf would otherwise take the top
+        # band and a huge int would crash float() above.
+        return SEVERITY_UNKNOWN
     for lower, label in SEVERITY_BANDS:
-        if score >= lower:
+        if numeric >= lower:
             return label
     return SEVERITY_UNKNOWN  # below the lowest band
 
@@ -127,14 +141,22 @@ def cvss_from_cve(cve: dict[str, Any] | None) -> float | None:
         return None
     for key in _CVSS_METRIC_ORDER:
         entries = metrics.get(key)
-        if not entries:
+        if not isinstance(entries, list):
             continue
         for entry in entries:
             data = entry.get("cvssData") if isinstance(entry, dict) else None
             if isinstance(data, dict):
                 score = data.get("baseScore")
                 if isinstance(score, (int, float)) and not isinstance(score, bool):
-                    return float(score)
+                    try:
+                        numeric = float(score)
+                    except OverflowError:
+                        continue
+                    if math.isfinite(numeric) and 0.0 <= numeric <= 10.0:
+                        return numeric
+                    # Out-of-band scores are bad data, not a finding:
+                    # keep looking for a usable metric instead of
+                    # escalating (or crashing on) this one.
     return None
 
 
@@ -142,7 +164,10 @@ def describe_cve(cve: dict[str, Any] | None) -> str:
     """The English description of a CVE, or the empty string."""
     if not isinstance(cve, dict):
         return ""
-    for desc in cve.get("descriptions") or []:
+    descriptions = cve.get("descriptions")
+    if not isinstance(descriptions, list):
+        return ""
+    for desc in descriptions:
         if isinstance(desc, dict) and desc.get("lang") == "en":
             value = desc.get("value")
             return value if isinstance(value, str) else ""
@@ -210,7 +235,7 @@ class CachedNVDClient:
         try:
             with path.open("r", encoding="utf-8") as fh:
                 payload = json.load(fh)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         if not (isinstance(payload, dict) and isinstance(payload.get("cve"), dict)):
             return None
@@ -224,24 +249,46 @@ class CachedNVDClient:
         # a timestamp to compare.
         if self.cache_ttl_s is not None:
             cached_at = payload.get("cached_at")
+            if isinstance(cached_at, bool):
+                return None  # bool is not an epoch stamp; treat as stale
             if isinstance(cached_at, (int, float)):
-                age = time.time() - cached_at
+                try:
+                    stamp = float(cached_at)
+                except OverflowError:
+                    return None  # unusable stamp: treat as stale, re-fetch
+                if not math.isfinite(stamp):
+                    # NaN/inf ages never compare greater than the TTL, which
+                    # would pin a stale record forever; refuse it instead.
+                    return None
+                age = time.time() - stamp
                 if age > self.cache_ttl_s:
                     return None  # stale: re-fetch
         return cached_cve
 
     def _write_disk_cache(self, cve_id: str, cve: dict[str, Any]) -> None:
+        tmp_name: str | None = None
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             path = self._cache_path(cve_id)
-            tmp = path.with_suffix(".json.tmp")
-            with tmp.open("w", encoding="utf-8") as fh:
+            # Random temp name (mkstemp is O_EXCL): a fixed "<id>.json.tmp"
+            # planted as a symlink would otherwise redirect the write.
+            fd, tmp_name = tempfile.mkstemp(
+                dir=self.cache_dir, prefix="nvd-", suffix=".tmp"
+            )
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump({"cve": cve, "cached_at": time.time()}, fh, sort_keys=True)
-            tmp.replace(path)  # atomic on POSIX and Windows
+            os.replace(tmp_name, path)  # atomic on POSIX and Windows
+            tmp_name = None
         except OSError:
             # A cache write failure must never fail the lookup: the caller
             # still gets the answer, it just is not persisted.
             pass
+        finally:
+            if tmp_name is not None:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
 
     # -- public API -----------------------------------------------------------
 
@@ -291,7 +338,9 @@ class CachedNVDClient:
         """
         if not isinstance(keyword, str) or not keyword.strip():
             return []
-        if limit <= 0:
+        if type(limit) is not int or limit <= 0:
+            # NaN/inf/str limits used to crash int(limit) below (and True
+            # silently acted as 1); an invalid limit is an empty result.
             return []
 
         if offline if offline is not None else self.offline:
@@ -303,7 +352,10 @@ class CachedNVDClient:
         if payload is None:
             return []
         ids: list[str] = []
-        for entry in payload.get("vulnerabilities") or []:
+        vulnerabilities = payload.get("vulnerabilities")
+        if not isinstance(vulnerabilities, list):
+            return []
+        for entry in vulnerabilities:
             cve = entry.get("cve") if isinstance(entry, dict) else None
             cid = cve.get("id") if isinstance(cve, dict) else None
             if isinstance(cid, str) and cid:
@@ -324,7 +376,10 @@ class CachedNVDClient:
         payload = self._request({"cveId": cve_id})
         if not payload:
             return None
-        for entry in payload.get("vulnerabilities") or []:
+        vulnerabilities = payload.get("vulnerabilities")
+        if not isinstance(vulnerabilities, list):
+            return None
+        for entry in vulnerabilities:
             cve = entry.get("cve") if isinstance(entry, dict) else None
             if isinstance(cve, dict) and cve.get("id") == cve_id:
                 self._write_disk_cache(cve_id, cve)
@@ -348,7 +403,9 @@ class CachedNVDClient:
         try:
             req = urllib.request.Request(url, headers=headers, method="GET")
             with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
-                body = resp.read()
+                body = resp.read(MAX_NVD_RESPONSE_BYTES + 1)
+            if len(body) > MAX_NVD_RESPONSE_BYTES:
+                return None
             self.request_count += 1
         except urllib.error.HTTPError as exc:
             if exc.code == 403:
@@ -368,7 +425,7 @@ class CachedNVDClient:
 
         try:
             payload = json.loads(body.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             return None
         return payload if isinstance(payload, dict) else None
 
@@ -436,9 +493,10 @@ def load_fixture_cache(fixture_path: str | Path) -> dict[str, dict[str, Any]]:
     try:
         with Path(fixture_path).open("r", encoding="utf-8") as fh:
             payload = json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
-    cves: Iterable[Any] = payload.get("cves") or [] if isinstance(payload, dict) else []
+    raw_cves = payload.get("cves") if isinstance(payload, dict) else None
+    cves: Iterable[Any] = raw_cves if isinstance(raw_cves, list) else []
     out: dict[str, dict[str, Any]] = {}
     for cve in cves:
         if isinstance(cve, dict) and isinstance(cve.get("id"), str):

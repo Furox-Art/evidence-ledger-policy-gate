@@ -146,6 +146,12 @@ class PolicyGate:
         """
         decisions: list[GateDecision] = []
 
+        # One shared trace index for every _build_chain call below: rescanning
+        # the whole derivation trace per fact made decide() quadratic.
+        trace_index: dict[str, list[dict[str, Any]]] = {}
+        for step in getattr(engine, "derivation_trace", []):
+            trace_index.setdefault(step["derived"], []).append(step)
+
         # Collect facts per (policy rule, subject), UNIONING sources across
         # every fact that matches — a subject may derive the same relation
         # through several independent chains, and the evidence base is the
@@ -168,7 +174,7 @@ class PolicyGate:
             missing = tuple(k for k in policy.requires if k not in present)
             chain: list[str] = []
             for f in facts:
-                chain.extend(self._build_chain(f, engine))
+                chain.extend(self._build_chain(f, engine, trace_index))
             decisions.append(
                 GateDecision(
                     decision=policy.decision,
@@ -242,13 +248,23 @@ class PolicyGate:
         }
 
     @staticmethod
-    def _build_chain(fact: Fact, engine: RuleEngine) -> list[str]:
+    def _build_chain(
+        fact: Fact,
+        engine: RuleEngine,
+        trace_index: dict[str, list[dict[str, Any]]] | None = None,
+    ) -> list[str]:
         """Trace a derived fact back through the derivation steps."""
         chain = [f"derived: {fact.subject} -{fact.relation}-> {fact.object}"]
-        for step in engine.derivation_trace:
-            # Exact match: a substring check pulled in steps for facts whose
-            # rendering merely CONTAINS this one ("x -reaches-> y" inside
-            # "x -reaches-> yz"), misattributing evidence in the audit chain.
-            if str(fact) == step["derived"]:
-                chain.append(f"  rule {step['rule']}: matched {step['matched_on']}")
+        if trace_index is None:
+            # Standalone callers get a one-off index; evaluate() builds it
+            # once and shares it, instead of rescanning the whole trace
+            # (and re-rendering every fact) per grouped fact.
+            trace_index = {}
+            for step in engine.derivation_trace:
+                trace_index.setdefault(step["derived"], []).append(step)
+        # Exact match: a substring check pulled in steps for facts whose
+        # rendering merely CONTAINS this one ("x -reaches-> y" inside
+        # "x -reaches-> yz"), misattributing evidence in the audit chain.
+        for step in trace_index.get(str(fact), ()):
+            chain.append(f"  rule {step['rule']}: matched {step['matched_on']}")
         return chain

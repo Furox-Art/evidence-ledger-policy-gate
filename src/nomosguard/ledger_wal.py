@@ -414,6 +414,19 @@ def checkpoint(ledger_path: str | Path) -> int:
     wal_path = _wal_path(ledger_path)
     if not wal_path.is_file():
         return 0
+    if wal_path.is_symlink():
+        raise WalError(
+            f"refusing to checkpoint: WAL path is a symlink: {wal_path}"
+        )
+    try:
+        link_count = wal_path.stat().st_nlink
+    except OSError:
+        link_count = 0
+    if link_count > 1:
+        # Truncating in place would empty every hardlink alias too.
+        raise WalError(
+            f"refusing to checkpoint: WAL path has {link_count} hardlinks: {wal_path}"
+        )
     recovery = recover(ledger_path)
     if recovery.pending:
         raise WalError(

@@ -39,9 +39,8 @@ EXEC = ("exec_code", {"host": "web01", "user": "deploy"}, "iam")
 class TestEvidenceCompleteness:
     def test_complete_chain_reports_no_missing_evidence(self):
         r = _decide([ACCESS, VULN, EXEC])
-        assert "ISOLATE_HOST" in r["decision"] or any(
-            d["decision"] == "ISOLATE_HOST" for d in r["all_decisions"]
-        )
+        # Top-level worst-wins decision, not merely present somewhere.
+        assert r["decision"] == "ISOLATE_HOST"
         assert r["missing_evidence"] == []
 
     def test_missing_exec_code_is_reported_not_silent(self):
@@ -76,7 +75,7 @@ class TestEvidenceCompleteness:
             d for d in r["all_decisions"] if d["decision"] == "ISOLATE_HOST"
         )
         assert isolate["missing_evidence"] == []
-        # both derivation paths' sources are represented
-        sources = set(isolate.get("derived_from", ()))
+        # both derivation paths' sources are represented, exactly:
         # exec_code comes from the claim; network+vuln_host from exploit
-        assert "exec_code" in sources or "network" in sources
+        sources = set(isolate.get("derived_from", ()))
+        assert sources == {"exec_code", "network", "vuln_host"}

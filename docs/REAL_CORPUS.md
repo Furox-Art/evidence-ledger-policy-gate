@@ -25,6 +25,12 @@ flow signatures depend on).
 | NG-0038 (tcp no-svc FIN) | 144 | 7 | 137 | 5% |
 | NG-0039 (ct_srv_dst 1-2) | 90 | 32 | 58 | 36% |
 
+NG-0033 (large outbound transfer) is not scored in this table. The table
+counts signature hits on raw flow lines; the inline comments in
+`signatures_builtin.py` describe field distributions, which need not equal
+hit counts. The corpus is not vendored in this repository, so neither set
+of numbers can be re-derived from the tree.
+
 - **Union recall: 32/32 (100%)** — every attack flow was hit by at least one signature.
 - **Union false-positive rate: 301/468 (64%)** if every signature is trusted equally.
 - **Single best signature (NG-0036): 100% precision**, but only 28/32 coverage.

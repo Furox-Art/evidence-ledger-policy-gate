@@ -118,4 +118,6 @@ def test_valid_inline_sha256_pins_retain_exact_value(hex_digest: str) -> None:
     from nomosguard.digest_pins import resolve_digest_pin
 
     pin = "sha256:" + hex_digest
-    assert resolve_digest_pin(pin, noun="policy") == pin
+    # Inline pins are normalized to lowercase (pinned by
+    # test_resolve_digest_pin_normalizes_case); the value is retained.
+    assert resolve_digest_pin(pin, noun="policy") == "sha256:" + hex_digest.lower()

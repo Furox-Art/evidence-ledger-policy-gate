@@ -207,7 +207,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  REJECTED line {rej['line']}: {rej['reason']}", file=sys.stderr)
 
     if ledger_path is not None:
-        ledger.save(ledger_path)
+        try:
+            ledger.save(ledger_path)
+        except OSError as exc:
+            print(
+                f"FATAL: cannot persist ledger to {ledger_path}: {exc}",
+                file=sys.stderr,
+            )
+            return 2
         print(f"ledger persisted to {ledger_path}")
 
     engine = RuleEngine(rules=rules)

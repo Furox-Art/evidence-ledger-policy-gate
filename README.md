@@ -48,7 +48,7 @@ and the transcript is tamper-evident.
 
 Early development — see [VISION.md](VISION.md) for the architecture,
 scope, and first-release boundary. The core (evidence ledger, rule
-engine, policy gate) is implemented with 1444 tests and a
+engine, policy gate) is implemented with 1523 tests and a
 reproducible demo scenario, real log ingestion, and a measured benchmark corpus.
 
 Coverage is a Linux gate: CI enforces 100% statement and branch coverage there and
@@ -65,6 +65,16 @@ The Windows run is a portability check, not a second 100% gate.
 | `nomosguard.rules` | Forward-chaining rule engine with unification; tool-call / CVE / policy extractors |
 | `nomosguard.gate` | Fail-closed policy gate: ALLOW / ALERT / BLOCK with full derivation chains |
 | `nomosguard.ingest.toolcall_jsonl` | Real tool-call JSONL ingestion: each claim cites sha256 of the raw source line |
+| `nomosguard.ingest.vuln_jsonl` / `nomosguard.ingest.policy_jsonl` | CVE and policy-rule JSONL ingestion, same evidence discipline |
+| `nomosguard.ingest.cli` | Ingestion CLI (`python -m nomosguard.ingest.cli`) |
+| `nomosguard.cli` | `watch` subcommands (start/stop/status/report over the traffic daemon) |
+| `nomosguard.policy` | Versioned, digest-pinned policy bundles (the rules ARE the policy) |
+| `nomosguard.hypothesis` | Groups derivation steps per fact: every independent evidence chain behind a conclusion |
+| `nomosguard.digest_pins` | One digest-pin manifest parser shared by ledger and policy paths |
+| `nomosguard.facts_traffic` | Traffic-claim extractors: watch claims become the same facts as every other source |
+| `nomosguard.signatures_builtin` | The 39 built-in Sigma-style detections |
+| `nomosguard._vocab` | Claim-kind and traffic-class literals shared by `constants` and `rules` |
+| `nomosguard.demo` / `nomosguard.demo_e2e` | Committed scenarios: one derivation path, and one incident through every layer incl. every failure mode |
 | `nomosguard.mcp_server` | MCP session layer: 5 tools (`evidence_ingest`, `assert_claim`, `derive_paths`, `decide`, `explain`) |
 | `nomosguard.mcp_stdio` | JSON-RPC stdio server (`python -m nomosguard.mcp_stdio`) |
 | `nomosguard.benchmark` | Attack-scenario corpus with measured recall / false-positive / fail-closed results |
@@ -213,7 +223,7 @@ pip install -e .
 python -m nomosguard.demo    # committed scenario: derivation + BLOCK
 python -m nomosguard.demo_e2e  # one incident through every deterministic layer
                                 # (+ stage 8: each failure mode triggered, not promised)
-pytest tests/                # 1444 tests incl. security + adversarial suites
+pytest tests/                # 1523 tests incl. security + adversarial suites
 python -m nomosguard.benchmark.run_suite_main          # tool-call corpus (11 scenarios)
 python -m nomosguard.benchmark.security_main           # security corpus (5 scenarios)
 ```

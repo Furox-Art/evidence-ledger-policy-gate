@@ -281,7 +281,18 @@ def _detect_urls(text: str) -> tuple[str, ...]:
             continue
         # Queries are deliberately dropped: they routinely carry credentials,
         # and the secret scan already records a masked fingerprint of those.
-        urls.append(f"{parts.scheme}://{parts.netloc}{parts.path}")
+        # Userinfo is dropped for the same reason: netloc retains
+        # "user:password@", and detected_urls are persisted verbatim into
+        # every traffic ledger claim (and exported bundles).
+        try:
+            host = parts.hostname or ""
+            port = parts.port
+        except ValueError:
+            continue
+        if ":" in host:
+            host = f"[{host}]"
+        netloc = f"{host}:{port}" if port is not None else host
+        urls.append(f"{parts.scheme}://{netloc}{parts.path}")
     return _bounded_unique(urls)
 
 

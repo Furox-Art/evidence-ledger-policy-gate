@@ -29,9 +29,9 @@ deterministic chain, not from the model.
 **You (the model) operate only at steps 1, 2, and 5. Steps 3 and 4 are
 the core's, and you cannot influence them.**
 
-## Two vocabularies, one core
+## Vocabularies, one core
 
-The engine speaks two security vocabularies through the same ledger:
+The engine speaks three security vocabularies through the same ledger:
 
 ### AI-agent security (tool-call + CVE + policy evidence)
 - Claims: `tool_call`, `vulnerability`, `policy_rule`
@@ -42,6 +42,11 @@ The engine speaks two security vocabularies through the same ledger:
 - Claims: `network` (firewall), `vuln_host` (CVE on host), `privilege` (IAM)
 - Rules: exploit_vulnerability, lateral_movement, privilege_via_exec
 - Decisions: ISOLATE_HOST, REVOKE_ACCESS, ESCALATE
+
+### Outbound traffic (the local HTTPS watch)
+- Claims: `traffic_request` (one observed request), `traffic_session` (the closing record)
+- Classes: prompt, tool-result, telemetry, transcript-upload, unknown
+- Decisions: the same gate, with optional `--enforcement` blocking in the proxy
 
 ## Worked example — threat triage
 

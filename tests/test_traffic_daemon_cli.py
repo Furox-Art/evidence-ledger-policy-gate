@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import runpy
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -245,7 +246,13 @@ class TestCliHelpers:
             root, watch_dir(root), port=0, ledger=root / "l.jsonl",
             enforcement=True, session_id="s", started_at="t",
         )
-        assert calls[-1][1]["creationflags"] >= 0
+        expected_flags = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+        )
+        assert calls[-1][1]["creationflags"] == expected_flags
+        if sys.platform == "win32":
+            assert calls[-1][1]["creationflags"] == 512 | 8
         assert "--enforcement" in calls[-1][0]
         assert calls[-1][0][1:3] == ["-m", "nomosguard.traffic.daemon"]
 
@@ -465,15 +472,17 @@ class TestCmdStop:
         assert cli.cmd_stop(ns(dir=str(tmp_path))) == 0
         assert stop_path(tmp_path).is_file()
 
-    def test_running_timeout_then_sigterm(self, tmp_path, monkeypatch):
+    def test_running_timeout_refuses_to_signal_unverified_pid(self, tmp_path, monkeypatch):
+        # state.json is unauthenticated workspace data: after the stop-file
+        # timeout the CLI must refuse (code 2) instead of SIGTERM-ing a pid
+        # read from disk, which a planted workspace could aim anywhere.
         self._state(tmp_path, running=True, pid=9)
         monkeypatch.setattr(cli, "pid_is_alive", lambda pid: True)
-        results = iter([None, {"running": False, "pid": 9}])
-        monkeypatch.setattr(cli, "_wait_stopped", lambda root, pid, timeout: next(results))
+        monkeypatch.setattr(cli, "_wait_stopped", lambda root, pid, timeout: None)
         killed = []
         monkeypatch.setattr(cli.os, "kill", lambda pid, sig: killed.append((pid, sig)))
-        assert cli.cmd_stop(ns(dir=str(tmp_path))) == 0
-        assert killed and killed[0][0] == 9
+        assert cli.cmd_stop(ns(dir=str(tmp_path))) == 2
+        assert killed == []
 
     def test_running_never_stops(self, tmp_path, monkeypatch):
         self._state(tmp_path, running=True, pid=9)

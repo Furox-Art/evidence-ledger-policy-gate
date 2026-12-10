@@ -473,7 +473,11 @@ class TestSignatureExtractor:
             f for f in engine.facts if f.relation == "maliciousActivity"
         ]
         assert facts
-        assert facts[0].subject == "203.0.113.77" or facts[0].subject  # actor
+        # NG-0003 takes the whole matched line as the actor subject.
+        assert facts[0].subject == (
+            "2026-10-09T03:11:00 proc: powershell.exe "
+            "-EncodedCommand SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAKQA="
+        )
 
     def test_non_critical_signature_does_not_produce_maliciousActivity(self):
         lines = [CASES["NG-0001"][0]]  # medium level

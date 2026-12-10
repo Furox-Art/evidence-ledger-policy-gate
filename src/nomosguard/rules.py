@@ -75,6 +75,16 @@ class RuleDefinitionError(ValueError):
     """Raised when a rule is malformed (e.g. unbound head variable)."""
 
 
+#: Safety budget on enumerated rule matches per derive() call. Dense
+#: reachability inputs otherwise enumerate cubic derivations (and a
+#: trace entry each) with no bound, wedging decide() for minutes.
+MAX_DERIVATION_STEPS = 1_000_000
+
+
+class DerivationBudgetError(RuntimeError):
+    """Raised when derivation exceeds the safety budget (fail-closed)."""
+
+
 class ClaimValueError(ValueError):
     """Raised when a claim payload carries a value the extractor cannot read.
 
@@ -288,12 +298,21 @@ class RuleEngine:
         self._derivation_trace.clear()
         keys_before = set(self._facts)
         seen_derivations: set[tuple[str, tuple[str, ...], str]] = set()
+        steps = 0
         changed = True
         while changed:
             changed = False
             self._rebuild_index()  # facts grew since the last round
             for rule in self.rules:
                 for match in self._match_rule(rule):
+                    steps += 1
+                    if steps > MAX_DERIVATION_STEPS:
+                        raise DerivationBudgetError(
+                            f"derivation exceeded the safety budget of "
+                            f"{MAX_DERIVATION_STEPS} match steps; refusing "
+                            "to continue (the evidence set is too dense "
+                            "for exhaustive derivation)"
+                        )
                     subject, relation, obj = rule.head.substitute(match.bindings)
                     sources = tuple(sorted({s for f in match.body_facts for s in f.sources}))
                     head_fact = Fact(subject, relation, obj, sources)

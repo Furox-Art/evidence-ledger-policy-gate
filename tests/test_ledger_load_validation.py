@@ -199,20 +199,25 @@ class TestPinnedSnapshot:
             replacement.write_bytes(replacement.read_bytes()[:-20])
         replacement_bytes = replacement.read_bytes()
         pin = ledger_digest(replacement if pin_replacement else path)
-        original_read = Path.read_bytes
+        # Snapshot seam: load() reads through ledger._read_bounded exactly
+        # once; wrapping it simulates a replacement landing right after
+        # that one snapshot read (the file is already closed by then).
+        from nomosguard import ledger as ledger_module
+
+        original_read_bounded = ledger_module._read_bounded
         reads = []
 
-        def replace_after_read(self):
-            raw = original_read(self)
-            if self == path:
-                reads.append(self)
+        def replace_after_read(read_path, *, what):
+            raw = original_read_bounded(read_path, what=what)
+            if Path(read_path) == path:
+                reads.append(Path(read_path))
                 if len(reads) == 1:
                     os.replace(replacement, path)
             return raw
 
         report = LedgerLoadReport(entries=[], header={})
         with monkeypatch.context() as patch:
-            patch.setattr(Path, "read_bytes", replace_after_read)
+            patch.setattr(ledger_module, "_read_bounded", replace_after_read)
             if pin_replacement:
                 with pytest.raises(LedgerFileError, match="digest mismatch"):
                     EvidenceLedger.load(path, expected_digest=pin, report=report)

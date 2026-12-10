@@ -24,12 +24,12 @@ def test_valid_finite_json_float_remains_numeric():
 def test_unreadable_ledger_digest_refuses_claim_of_integrity(tmp_path, monkeypatch):
     target = tmp_path / "ledger.jsonl"
     target.write_text("some data")
-    actual = Path.read_bytes
-    def deny(self, *args, **kwargs):
-        if self == target:
+    actual = ledger._read_bounded
+    def deny(path, *, what):
+        if Path(path) == target:
             raise PermissionError("cannot read ledger")
-        return actual(self, *args, **kwargs)
-    monkeypatch.setattr(Path, "read_bytes", deny)
+        return actual(path, what=what)
+    monkeypatch.setattr(ledger, "_read_bounded", deny)
     with pytest.raises(ledger.LedgerFileError, match="cannot read ledger file"):
         ledger.ledger_digest(target)
 

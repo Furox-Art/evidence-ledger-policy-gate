@@ -23,10 +23,9 @@ def _fake_response(payload: object):
         def __exit__(self, *args):
             return False
 
-        def read(self):
-            if isinstance(payload, bytes):
-                return payload
-            return json.dumps(payload).encode()
+        def read(self, size=-1):
+            data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+            return data if size is None or size < 0 else data[:size]
 
     return Response()
 

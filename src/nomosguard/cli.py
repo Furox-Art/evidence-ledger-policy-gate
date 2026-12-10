@@ -13,7 +13,6 @@ import contextlib
 import datetime as _dt
 import json
 import os
-import signal
 import socket
 import subprocess
 import sys
@@ -73,11 +72,17 @@ def _old_state_running(state: dict[str, Any] | None) -> bool:
 
 
 def _tail(path: Path, limit: int = 1000) -> str:
+    # Bounded tail read: the whole log is never materialized just to
+    # slice its last lines (a planted multi-gigabyte log must not OOM
+    # every watch/status command).
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            fh.seek(max(0, size - 65536))
+            data = fh.read(65536)
     except OSError:
         return ""
-    return text[-limit:].strip()
+    return data.decode("utf-8", "replace")[-limit:].strip()
 
 
 def _spawn_daemon(
@@ -268,22 +273,22 @@ def cmd_stop(args: argparse.Namespace) -> int:
             "error": "watch daemon disappeared without closing its session",
         }
         write_state(root, state)
-    if running and isinstance(pid, int):
+    if running and type(pid) is int:
         stop_path(root).write_text("stop\n", encoding="utf-8")
         state = _wait_stopped(root, pid, args.timeout)
         if state is None:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                # The daemon already exited between the wait and the signal.
-                pass
-            state = _wait_stopped(root, pid, 2.0)
-            if state is None:
-                return _error(
-                    "watch daemon did not close its session within "
-                    f"{args.timeout:.0f}s; the report will refuse to call this run complete",
-                    code=2,
-                )
+            # Never signal a pid taken from the state file: state.json is
+            # unauthenticated workspace data, so a planted file could aim
+            # SIGTERM at any process. The stop file is the only channel
+            # (by design); a daemon that ignores it stays loud, not killed.
+            return _error(
+                "watch daemon did not close its session within "
+                f"{args.timeout:.0f}s and did not respond to the stop file; "
+                "refusing to signal a pid read from state.json - terminate "
+                "it manually if it is really the watch daemon; the report "
+                "will refuse to call this run complete",
+                code=2,
+            )
 
     if not args.remove_ca:
         _print(state)

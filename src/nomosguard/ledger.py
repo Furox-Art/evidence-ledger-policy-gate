@@ -31,6 +31,22 @@ from typing import IO, Any
 
 LEDGER_FORMAT_VERSION = 1
 
+#: Hard cap on a ledger snapshot read (load/digest). The whole file is
+#: materialized before parsing, so an unbounded planted file (or a special
+#: file such as /dev/zero) must be refused by size, not buffered forever.
+#: Mirrors the existing 64 MiB caps for WAL and export bundles.
+MAX_LEDGER_BYTES = 64 * 1024 * 1024
+
+
+def _read_bounded(path: Path, *, what: str) -> bytes:
+    with path.open("rb") as fh:
+        raw = fh.read(MAX_LEDGER_BYTES + 1)
+    if len(raw) > MAX_LEDGER_BYTES:
+        raise LedgerFileError(
+            f"{what} exceeds the maximum ledger size of {MAX_LEDGER_BYTES} bytes: {path}"
+        )
+    return raw
+
 _ENTRY_FIELDS = frozenset({"seq", "timestamp", "claim", "entry_hash", "prev_hash"})
 
 # The recorded shape of a ledger timestamp: ISO-8601 with an explicit UTC
@@ -152,7 +168,7 @@ def ledger_digest(path: str | Path) -> str:
     """
     path = Path(path)
     try:
-        raw = path.read_bytes()
+        raw = _read_bounded(path, what="ledger file")
     except OSError as exc:
         raise LedgerFileError(f"cannot read ledger file: {exc}") from exc
     return "sha256:" + hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
@@ -206,7 +222,16 @@ class Claim:
         # A frozen dataclass over a mutable dict is only frozen by
         # convention: without a copy, the caller can mutate the payload
         # after construction/append and silently rewrite a committed entry.
-        object.__setattr__(self, "payload", copy.deepcopy(self.payload))
+        # Deepcopy runs BEFORE validate()'s own depth handling, so an
+        # over-deep payload must be refused here with the same typed error
+        # instead of escaping as a raw RecursionError.
+        try:
+            copied = copy.deepcopy(self.payload)
+        except RecursionError as exc:
+            raise UnevidencedClaimError(
+                "claim.payload exceeds the supported nesting depth"
+            ) from exc
+        object.__setattr__(self, "payload", copied)
 
     def validate(self) -> None:
         if not isinstance(self.kind, str) or not self.kind.strip():
@@ -564,7 +589,7 @@ class EvidenceLedger:
             raise LedgerFileError(f"ledger file not found: {path}")
 
         try:
-            raw = path.read_bytes()
+            raw = _read_bounded(path, what="ledger file")
         except OSError as exc:
             raise LedgerFileError(f"cannot read ledger file: {exc}") from exc
 
@@ -747,7 +772,7 @@ class EvidenceLedger:
                         "head_hash": ledger.head_hash,
                     }
             else:
-                if len(ledger._entries) != header.get("entries"):
+                if type(header.get("entries")) is not int or len(ledger._entries) != header.get("entries"):
                     raise LedgerFileError(
                         f"header declares {header.get('entries')} entries, "
                         f"file contains {len(ledger._entries)}"

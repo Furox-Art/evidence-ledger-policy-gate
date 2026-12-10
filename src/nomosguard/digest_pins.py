@@ -24,6 +24,10 @@ class DigestPinError(ValueError):
     """Raised when a digest pin (or its manifest) cannot be read."""
 
 
+#: Hard cap on a digest manifest snapshot read.
+MAX_DIGEST_MANIFEST_BYTES = 1024 * 1024
+
+
 def resolve_digest_pin(pin: str | None, *, noun: str = "policy") -> str | None:
     """Resolve a pin: `sha256:<hex>` passes through, `@<manifest>` is read.
 
@@ -46,7 +50,14 @@ def resolve_digest_pin(pin: str | None, *, noun: str = "policy") -> str | None:
             manifest_ref, name = head, tail
     manifest = Path(manifest_ref)
     try:
-        manifest_text = manifest.read_text(encoding="utf-8")
+        with manifest.open("rb") as fh:
+            raw = fh.read(MAX_DIGEST_MANIFEST_BYTES + 1)
+        if len(raw) > MAX_DIGEST_MANIFEST_BYTES:
+            raise DigestPinError(
+                f"{noun} digest manifest exceeds the maximum size of "
+                f"{MAX_DIGEST_MANIFEST_BYTES} bytes: {manifest}"
+            )
+        manifest_text = raw.decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise DigestPinError(
             f"{noun} digest manifest cannot be read: {manifest}: {exc}") from exc

@@ -520,13 +520,21 @@ def mismatch_details(
 def render_report(report: dict[str, Any], out: str | None) -> None:
     rendered = json.dumps(report, indent=2, sort_keys=True) + "\n"
     if out:
-        Path(out).write_text(rendered, encoding="utf-8")
+        try:
+            Path(out).write_text(rendered, encoding="utf-8")
+        except OSError as exc:
+            print(f"could not write report to {out}: {exc}", file=sys.stderr)
+            raise SystemExit(EXIT_USAGE) from exc
     print(rendered, end="")
 
 
 def command_compare(args: argparse.Namespace) -> int:
-    baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
-    candidate = json.loads(Path(args.candidate).read_text(encoding="utf-8"))
+    try:
+        baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        candidate = json.loads(Path(args.candidate).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"could not read manifests: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     errors = manifest_errors(baseline, "baseline") + manifest_errors(
         candidate, "candidate"
     )

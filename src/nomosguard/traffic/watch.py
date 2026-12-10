@@ -13,6 +13,7 @@ import datetime as _dt
 import json
 import os
 import sys
+import tempfile
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from ..constants import (
     TRAFFIC_CLASSES,
 )
 from ..ledger import Claim, EvidenceLedger, LedgerFileError
+from ..ledger_lock import ledger_lock
 
 WATCH_DIR = ".nomosguard/watch"
 PKI_DIR = "pki"
@@ -33,6 +35,11 @@ LOG_FILE = "watch.log"
 LEDGER_FILE = "ledger.jsonl"
 TRUST_FILE = "trust.json"
 REPORT_SCHEMA = "nomosguard-watch-report/v1"
+
+#: Hard cap on a state/trust JSON snapshot read. These files are small by
+#: construction; a planted multi-gigabyte state file must be refused by
+#: size instead of buffered whole on every watch command.
+MAX_STATE_BYTES = 1024 * 1024
 
 
 def watch_dir(workspace: str | Path) -> Path:
@@ -66,15 +73,24 @@ def trust_path(workspace: str | Path) -> Path:
 
 def _atomic_json(path: Path, value: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
     text = json.dumps(value, indent=2, sort_keys=True) + "\n"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    fd = os.open(tmp, flags, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
+    # Random temp name (mkstemp is O_EXCL): a fixed "<name>.tmp" planted as
+    # a symlink would otherwise redirect this write onto its target.
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent, prefix=path.name + ".", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def write_state(workspace: str | Path, state: dict[str, Any]) -> Path:
@@ -83,12 +99,29 @@ def write_state(workspace: str | Path, state: dict[str, Any]) -> Path:
     return path
 
 
-def load_state(workspace: str | Path) -> dict[str, Any] | None:
+def _load_json_object(path: Path) -> dict[str, Any] | None:
+    """Bounded, fully-typed state read: any unusable snapshot is ``None``.
+
+    Corrupt state must never brick the watch CLI (start/stop/status all go
+    through here): invalid UTF-8, invalid JSON, over-deep nesting, and
+    >4300-digit ints all degrade to the same "no usable state" answer.
+    """
     try:
-        value = json.loads(state_path(workspace).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        with path.open("rb") as fh:
+            raw = fh.read(MAX_STATE_BYTES + 1)
+    except OSError:
+        return None
+    if len(raw) > MAX_STATE_BYTES:
+        return None
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def load_state(workspace: str | Path) -> dict[str, Any] | None:
+    return _load_json_object(state_path(workspace))
 
 
 def write_trust_marker(workspace: str | Path, detail: dict[str, Any]) -> Path:
@@ -98,11 +131,7 @@ def write_trust_marker(workspace: str | Path, detail: dict[str, Any]) -> Path:
 
 
 def load_trust_marker(workspace: str | Path) -> dict[str, Any] | None:
-    try:
-        value = json.loads(trust_path(workspace).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    return value if isinstance(value, dict) else None
+    return _load_json_object(trust_path(workspace))
 
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -208,19 +237,30 @@ def append_session(
     *,
     ledger_path: str | Path | None = None,
 ) -> Any:
-    entry = ledger.append(
-        Claim(
-            kind=CLAIM_KIND_TRAFFIC_SESSION,
-            payload=payload,
-            evidence=(
-                f"watch session {payload.get('session_id', '')} closed with "
-                f"{payload.get('requests', 0)} captured request(s)"
-            ),
-        )
+    claim = Claim(
+        kind=CLAIM_KIND_TRAFFIC_SESSION,
+        payload=payload,
+        evidence=(
+            f"watch session {payload.get('session_id', '')} closed with "
+            f"{payload.get('requests', 0)} captured request(s)"
+        ),
     )
-    if ledger_path is not None:
-        ledger.save(ledger_path)
-    return entry
+    if ledger_path is None:
+        return ledger.append(claim)
+    # Reload under the writer lock before appending: saving the caller's
+    # in-memory copy over the file would silently drop any entry another
+    # writer appended while the daemon ran (the chain stays consistent,
+    # the loss is invisible).
+    path = Path(ledger_path)
+    with ledger_lock(path):
+        if path.is_file():
+            fresh = EvidenceLedger.load(path)
+            entry = fresh.append(claim)
+            fresh.save(path)
+            return entry
+        entry = ledger.append(claim)
+        ledger.save(path)
+        return entry
 
 
 def _unrecognized(value: Any) -> str:
@@ -302,7 +342,8 @@ def build_report(
         if host:
             bucket["hosts"][host] = bucket["hosts"].get(host, 0) + 1
             hosts[host] = hosts.get(host, 0) + 1
-        for hit in payload.get("secret_hits", []) or []:
+        secret_hits = payload.get("secret_hits")
+        for hit in secret_hits if isinstance(secret_hits, list) else ():
             if not isinstance(hit, dict):
                 continue
             name = _unrecognized(hit.get("name"))

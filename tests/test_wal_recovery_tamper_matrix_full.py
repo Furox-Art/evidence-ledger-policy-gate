@@ -36,29 +36,30 @@ def _wal(path: Path, records: list[object]) -> Path:
 
 
 @pytest.mark.parametrize(
-    ("text", "torn", "raises"),
+    ("text", "torn", "raises", "expected"),
     [
-        ("", False, False),
-        ("  ", False, False),
-        ('{"seq":1}', False, False),
-        ('{"seq":1', True, False),
-        ('{"seq":1', False, True),
-        ('{"seq":1,"seq":2}', True, True),
-        ("NaN", True, True),
-        ("[]", True, True),
+        ("", False, False, None),
+        ("  ", False, False, None),
+        ('{"seq":1}', False, False, {"seq": 1}),
+        ('{"seq":1', True, False, None),
+        ('{"seq":1', False, True, None),
+        ('{"seq":1,"seq":2}', True, True, None),
+        ("NaN", True, True, None),
+        ("[]", True, True, None),
     ],
 )
 def test_single_wal_row_parser_rejects_ambiguous_content(
     text: str,
     torn: bool,
     raises: bool,
+    expected: object,
 ) -> None:
     if raises:
         with pytest.raises(wal.WalError):
             wal._parse_wal_line(text, 3, torn_allowed=torn)
     else:
         value = wal._parse_wal_line(text, 3, torn_allowed=torn)
-        assert value is None or isinstance(value, dict)
+        assert value == expected
 
 
 @pytest.mark.parametrize(

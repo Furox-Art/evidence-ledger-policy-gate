@@ -72,6 +72,12 @@ available. Please coordinate disclosure there.
 - Containment: `Executor` running a command outside its allowlist, `undo`
   bypassing the allowlist, or a command rendered as a shell string instead of
   an argv array.
+- The traffic watch surface (`nomosguard watch`, the local HTTPS MITM proxy,
+  CA generation and trust-store install/remove, and the daemon's state
+  files): a path traversal or symlink escape that writes, truncates, or
+  deletes outside the workspace PKI/state tree; signalling a process the
+  user did not start; credentials from URLs or headers reaching stored
+  claims; or unbounded reads of planted state/ledger/policy files.
 - Nondeterminism: identical evidence producing different derivations or
   decisions, or different export bytes or digests for the same evidence.
 - A failure mode listed in the README's fail-closed table that the code and
@@ -84,8 +90,10 @@ available. Please coordinate disclosure there.
   file alone. The documented mitigation is an external digest pin
   (`ledger_digest` / `expected_digest`); a report that assumes no anchor is out
   of scope.
-- **Not a SIEM, EDR, IDS/IPS, or real-time enforcement engine.** Detection
-  quality on real traffic is not a security boundary. Weak signatures firing on
+- **Not a SIEM, EDR, or IDS/IPS.** The watch proxy's optional
+  `--enforcement` blocking is a local, fail-closed convenience, not a
+  certified real-time enforcement boundary. Detection quality on real
+  traffic is not a security boundary. Weak signatures firing on
   benign traffic is documented behaviour in
   [`docs/REAL_CORPUS.md`](docs/REAL_CORPUS.md), not a vulnerability.
 - A model producing a wrong or malicious claim. The core exists to reject

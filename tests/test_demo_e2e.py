@@ -164,10 +164,18 @@ class TestFailureModeParity:
     def test_the_ledger_survives_every_refusal(self):
         """The recorded evidence still verifies after each refusal: a
         fail-closed outcome never quietly discards what came before."""
+        block_scenarios = 0
         for scenario in failure_mode_scenarios():
             outcome = scenario.run()
-            if outcome.ledger_entries is not None:
+            if outcome.decision == "BLOCK":
+                # Gate refusals always had a ledger to survive in: the
+                # entries must exist and verify, unconditionally.
+                block_scenarios += 1
+                assert outcome.ledger_entries is not None, scenario.name
                 assert outcome.ledger_verified is True, scenario.name
+            elif outcome.ledger_entries is not None:
+                assert outcome.ledger_verified is True, scenario.name
+        assert block_scenarios > 0
 
     def test_the_registry_covers_both_gate_refusals_and_startup_refusals(self):
         names = {s.name for s in failure_mode_scenarios()}
@@ -276,7 +284,7 @@ class TestReadmeParity:
     def test_every_readme_row_names_a_scenario_that_runs(self):
         scenario_names = {s.name for s in failure_mode_scenarios()}
         rows = _readme_failure_rows()
-        assert len(rows) >= 10, f"expected the full fail-closed table, got {rows}"
+        assert len(rows) == 11, f"expected the full fail-closed table, got {rows}"
         for row in rows:
             assert row in README_FAIL_CLOSED_ROWS, (
                 f"README row {row!r} has no demo scenario mapping — either "

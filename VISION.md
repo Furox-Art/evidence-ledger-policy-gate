@@ -67,7 +67,10 @@ reproducible.
 **In scope (general capability):**
 - Three evidence classes, all ingestible: tool-call records, policy rules,
   CVE/configuration records — the core is ingestion-agnostic; each evidence
-  *type* has its own adapter and validation schema.
+  *type* has its own adapter and validation schema. (The outbound-traffic
+  watch — a local HTTPS observation proxy over `traffic_request` /
+  `traffic_session` claims — shipped after this boundary was written and
+  is part of the current scope.)
 - Attack/access path derivation over the merged evidence graph.
 - Fail-closed gate with full derivation chains.
 
@@ -83,7 +86,9 @@ reproducible.
 **Explicitly out of scope for v1 (stated so nobody over-trusts it):**
 - Replacing a SIEM/EDR, IDS/IPS, or incident response platform.
 - Asset inventory, network discovery, or continuous monitoring.
-- Real-time enforcement at network speed (batch/stream analysis only).
+- Real-time enforcement as a certified boundary at network speed
+  (batch/stream analysis only; the watch proxy's optional `--enforcement`
+  blocking is a local fail-closed convenience, not that boundary).
 - Any security guarantee that depends on the LLM edge being correct —
   the whole design exists precisely because it is not.
 

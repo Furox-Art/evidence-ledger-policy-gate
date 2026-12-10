@@ -29,6 +29,7 @@ from typing import Any, BinaryIO
 from ..constants import CLAIM_KIND_TRAFFIC_REQUEST, traffic_policy
 from ..gate import Decision, PolicyGate
 from ..ledger import Claim, EvidenceLedger
+from ..ledger_lock import ledger_lock
 from ..rules import RuleEngine, _extract_facts
 from .certs import CertificateAuthority, CertificateError
 from .classify import (
@@ -40,6 +41,9 @@ from .classify import (
 
 MAX_BODY_BYTES = 16 * 1024 * 1024
 MAX_HEADER_BYTES = 64 * 1024
+MAX_TRAILER_HEADERS = 100
+MAX_TRAILER_BYTES = 64 * 1024
+SOCKET_TIMEOUT_S = 30.0
 _HOP_BY_HOP = frozenset(
     {
         "connection",
@@ -82,6 +86,19 @@ def _read_until(rfile: BinaryIO, marker: bytes, limit: int, *, what: str) -> byt
     return data
 
 
+def _read_upstream_body(response: http.client.HTTPResponse) -> bytes:
+    """Read one upstream response body under the same cap as requests.
+
+    ``response.read()`` unbounded let any upstream host buffer an
+    endless body in the daemon's memory; the request side already caps
+    at MAX_BODY_BYTES and the response side now matches it.
+    """
+    data = response.read(MAX_BODY_BYTES + 1)
+    if len(data) > MAX_BODY_BYTES:
+        raise ProxyError(f"upstream response exceeds {MAX_BODY_BYTES} bytes")
+    return data
+
+
 def _read_exact(rfile: BinaryIO, length: int) -> bytes:
     if length < 0:
         raise ProxyError("negative read length")
@@ -111,10 +128,16 @@ def _read_chunked(rfile: BinaryIO) -> bytes:
         if size < 0:
             raise ProxyError("invalid chunk size")
         if size == 0:
+            trailer_count = 0
+            trailer_bytes = 0
             while True:
                 trailer = rfile.readline(MAX_HEADER_BYTES)
                 if not trailer or trailer in (b"\r\n", b"\n"):
                     return b"".join(chunks)
+                trailer_count += 1
+                trailer_bytes += len(trailer)
+                if trailer_count > MAX_TRAILER_HEADERS or trailer_bytes > MAX_TRAILER_BYTES:
+                    raise ProxyError("chunk trailers exceed the maximum size")
         total += size
         if total > MAX_BODY_BYTES:
             raise ProxyError(f"request body exceeds {MAX_BODY_BYTES} bytes")
@@ -220,6 +243,10 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
 
     def handle(self) -> None:
         owner = self.server.owner
+        # Bound idle time on the client socket (the TLS wrap inherits it):
+        # without a timeout a silent local client pins a handler thread
+        # and its socket indefinitely.
+        self.request.settimeout(SOCKET_TIMEOUT_S)
         try:
             rfile = self.request.makefile("rb")
             try:
@@ -383,13 +410,27 @@ class TrafficProxy:
             f"{payload['path']} ({classification.classification})"
         )
         with self.lock:
-            entry = self.ledger.append(
-                Claim(kind=CLAIM_KIND_TRAFFIC_REQUEST, payload=payload, evidence=evidence)
-            )
+            claim = Claim(kind=CLAIM_KIND_TRAFFIC_REQUEST, payload=payload, evidence=evidence)
+            if self.ledger_path is not None:
+                # Reload under the writer lock, then append+save: persisting
+                # the in-memory copy loaded at daemon start would silently
+                # overwrite entries another writer appended meanwhile.
+                with ledger_lock(self.ledger_path):
+                    if self.ledger_path.is_file():
+                        self.ledger = EvidenceLedger.load(self.ledger_path)
+                    entry = self.ledger.append(claim)
+                    self.ledger.save(self.ledger_path)
+            else:
+                entry = self.ledger.append(claim)
             # Keep the cumulative engine primed for reporting, but decide
             # THIS request on a fresh engine fed only its own claim: a
             # blocked earlier request must not stick to every later one.
-            self.engine.add_facts_from_ledger(self.ledger)
+            # Feed the cumulative engine only the new entry's facts
+            # (add_fact is idempotent source-union) instead of re-deriving
+            # the whole ledger per request, which made long watch
+            # sessions quadratic.
+            for fact in _extract_facts(entry.claim.kind, entry.claim.payload, entry.claim.evidence):
+                self.engine.add_fact(fact)
             self.engine.derive()
             request_engine = RuleEngine(rules=self.rules)
             for fact in _extract_facts(entry.claim.kind, entry.claim.payload, entry.claim.evidence):
@@ -416,8 +457,6 @@ class TrafficProxy:
                 reasons=classification.reasons,
             )
             self.captures.append(capture)
-            if self.ledger_path is not None:
-                self.ledger.save(self.ledger_path)
         return capture
 
     def forward(
@@ -452,7 +491,7 @@ class TrafficProxy:
                 connection.putheader("Content-Length", str(len(body)))
             connection.endheaders(body if body else None)
             response = connection.getresponse()
-            data = response.read()
+            data = _read_upstream_body(response)
             lines = [f"HTTP/1.1 {response.status} {response.reason}\r\n"]
             for name, value in response.getheaders():
                 if name.lower() in _HOP_BY_HOP or name.lower() == "content-length":

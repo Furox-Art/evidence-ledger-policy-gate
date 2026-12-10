@@ -259,7 +259,7 @@ def _validate_structure(bundle: Any, *, where: str) -> dict[str, Any]:
         )
     # A lying entry count is metadata, so the digest (over entries) cannot
     # see it: the structure check refuses it here instead of trusting it.
-    if metadata.get("entry_count") != len(bundle["entries"]):
+    if type(metadata.get("entry_count")) is not int or metadata.get("entry_count") != len(bundle["entries"]):
         raise ExportError(
             f"{where}: metadata.entry_count is {metadata.get('entry_count')!r} but "
             f"the bundle carries {len(bundle['entries'])} entries"
@@ -333,6 +333,14 @@ def verify_export_bundle(bundle: Any) -> str:
         claim_data = entry["claim"]
         if not isinstance(claim_data, dict):
             raise ExportError(f"entry {seq}: claim must be an object")
+        unknown_claim = set(claim_data) - {"kind", "payload", "evidence"}
+        if unknown_claim:
+            # Ledger load refuses unknown claim fields; a bundle that
+            # declares itself the same format must refuse them too instead
+            # of silently dropping them during reconstruction.
+            raise ExportError(
+                f"entry {seq}: claim has unknown field(s) {sorted(unknown_claim)}"
+            )
         try:
             claim = Claim(
                 kind=claim_data["kind"],

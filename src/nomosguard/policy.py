@@ -48,6 +48,20 @@ from .gate import Decision, PolicyRule
 from .rules import Pattern, Rule
 from .schema import RecordValidator, parse_json_record
 
+#: Hard cap on a policy snapshot read (load/digest), mirroring the ledger,
+#: WAL and export caps: the whole file is materialized before parsing.
+MAX_POLICY_BYTES = 64 * 1024 * 1024
+
+
+def _read_bounded(path: Path) -> bytes:
+    with path.open("rb") as fh:
+        raw = fh.read(MAX_POLICY_BYTES + 1)
+    if len(raw) > MAX_POLICY_BYTES:
+        raise PolicyConfigError(
+            f"policy file exceeds the maximum size of {MAX_POLICY_BYTES} bytes: {path}"
+        )
+    return raw
+
 
 class PolicyConfigError(ValueError):
     """Raised when a policy file is malformed (never silently ignored)."""
@@ -186,7 +200,7 @@ def load_policy(
     if not path.is_file():
         raise PolicyConfigError(f"policy file not found: {path}")
     try:
-        raw = path.read_bytes()
+        raw = _read_bounded(path)
     except OSError as exc:
         raise PolicyConfigError(f"cannot read policy file: {exc}") from exc
     text = raw.decode("utf-8")
@@ -213,7 +227,10 @@ def load_policy(
             f"expected {POLICY_FORMAT!r}"
         )
     declared_version = data.get("format_version")
-    if declared_version is not None and declared_version != POLICY_FORMAT_VERSION:
+    if declared_version is not None and (
+        type(declared_version) is not int
+        or declared_version != POLICY_FORMAT_VERSION
+    ):
         raise PolicyConfigError(
             f"unsupported policy format version {declared_version!r} "
             f"(expected {POLICY_FORMAT_VERSION}); this tool cannot judge a "
@@ -263,7 +280,7 @@ def policy_digest(path: str | Path) -> str:
     """
     path = Path(path)
     try:
-        raw = path.read_bytes()
+        raw = _read_bounded(path)
     except OSError as exc:
         raise PolicyConfigError(f"cannot read policy file: {exc}") from exc
     return "sha256:" + hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()

@@ -113,9 +113,10 @@ def test_online_search_empty_valid_response_does_not_fabricate_cve(
 def test_nonexistent_named_manifest_does_not_fall_back_to_unsafe_pin(
     tmp_path: Path,
 ) -> None:
-    from nomosguard.digest_pins import resolve_digest_pin
+    from nomosguard.digest_pins import DigestPinError, resolve_digest_pin
 
     # Colon suffix selects an entry only if the preceding file exists.
-    # An absent file must not silently resolve to a usable digest.
-    with pytest.raises(FileNotFoundError):
+    # An absent file must not silently resolve to a usable digest: it is
+    # the same typed DigestPinError as any other unreadable manifest.
+    with pytest.raises(DigestPinError, match="cannot be read"):
         resolve_digest_pin(f"@{tmp_path / 'missing.manifest'}:entry")

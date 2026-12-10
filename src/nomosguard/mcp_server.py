@@ -82,9 +82,23 @@ def _writable_ledger_target(path: Path) -> None:
     if path.exists():
         return  # a file, and not a directory: load will verify it
     probe = parent / f".{path.name}.write-test"
+    if probe.is_symlink():
+        # Opening "w" would truncate the link target; a planted probe
+        # link is a refusal, not a writable directory.
+        raise LedgerFileError(
+            f"ledger directory is not writable: {parent} "
+            "(probe path is a symlink)"
+        )
     try:
-        with probe.open("w", encoding="utf-8") as fh:
-            fh.write("")
+        try:
+            with probe.open("x", encoding="utf-8") as fh:
+                fh.write("")
+        except FileExistsError:
+            # Leftover regular probe from a crashed run: clear it (it is
+            # not a symlink, checked above) and probe once more.
+            probe.unlink()
+            with probe.open("x", encoding="utf-8") as fh:
+                fh.write("")
     except OSError as exc:
         raise LedgerFileError(
             f"ledger directory is not writable: {parent} ({exc})"
@@ -231,7 +245,11 @@ class NomosGuardSession:
                 )
             return
         report = LedgerLoadReport(entries=[], header={})
-        self.ledger = EvidenceLedger.load(self.ledger_path, report=report)
+        # Read under the writer lock: an append landing between the load
+        # and the evaluate that follows would decide over facts the file
+        # no longer matches.
+        with ledger_lock(self.ledger_path):
+            self.ledger = EvidenceLedger.load(self.ledger_path, report=report)
         self.load_report = report
 
     # -- the fail-closed gate result ------------------------------------------

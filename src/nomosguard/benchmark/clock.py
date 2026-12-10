@@ -20,4 +20,9 @@ def run_at() -> str:
         raise ValueError(
             "SOURCE_DATE_EPOCH must be an integer number of seconds"
         ) from None
-    return datetime.fromtimestamp(seconds, UTC).isoformat()
+    try:
+        return datetime.fromtimestamp(seconds, UTC).isoformat()
+    except (OverflowError, OSError, ValueError) as exc:
+        raise ValueError(
+            "SOURCE_DATE_EPOCH is out of the supported range"
+        ) from exc

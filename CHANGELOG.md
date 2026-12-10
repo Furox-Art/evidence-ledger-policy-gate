@@ -7,14 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## 0.7.13 — 2026-12-05
+
+### Added (recorded retrospectively)
 
 - Outbound-traffic watch (`nomosguard watch`): a local HTTPS observation
   proxy with signature/temporal rules and optional `--enforcement`
-  blocking. Recorded here because earlier entries omitted it; the exact
-  first-shipped version is not reconstructed.
-
-## 0.7.13 — 2026-12-05
+  blocking. Shipped before 0.7.13 but omitted from earlier entries;
+  recorded here so the release history matches the shipped tree.
 
 - Maintenance release: no code change. The version is bumped across
   `pyproject.toml`, `nomosguard.__version__`, `package.json`, `SKILL.md`,
@@ -720,3 +720,26 @@ access graph, keeping the decision boundary deterministic.
 - Agent skill contract (SKILL.md): models produce evidence and explain
   decisions; they never cross the decision boundary
 - Declarative JSON policy configuration with fail-closed validation
+
+[Unreleased]: https://github.com/Furox-Art/evidence-ledger-policy-gate/compare/v0.7.13...HEAD
+[0.7.6]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.7.6
+[0.7.5]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.7.5
+[0.7.4]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.7.4
+[0.7.3]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.7.3
+[0.7.2]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.7.2
+[0.7.1]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.7.1
+[0.7.0]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.7.0
+[0.6.4]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.6.4
+[0.6.3]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.6.3
+[0.6.2]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.6.2
+[0.6.1]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.6.1
+[0.6.0]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.6.0
+[0.5.0]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.5.0
+[0.4.0]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.4.0
+[0.3.1]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.3.1
+[0.3.0]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.3.0
+[0.2.3]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.2.3
+[0.2.2]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.2.2
+[0.2.1]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.2.1
+[0.2.0]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.2.0
+[0.1.0]: https://github.com/Furox-Art/evidence-ledger-policy-gate/releases/tag/v0.1.0

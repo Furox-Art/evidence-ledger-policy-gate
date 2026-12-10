@@ -222,12 +222,29 @@ def test_empty_stdio_lines_are_ignored_before_valid_request(
     assert result[0]["result"] == {}
 
 
-def test_mcp_direct_module_entrypoint_dispatches_to_main(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import runpy
+def test_mcp_direct_module_entrypoint_dispatches_to_main() -> None:
+    # Falsifiable entrypoint proof: a real `python -m` spawn must ANSWER
+    # a request. Deleting the __main__ guard (or main()'s dispatch) makes
+    # the process exit silently instead of replying, so this fails.
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path as _Path
 
-    monkeypatch.setattr(mcp_stdio.sys, "argv", ["mcp_stdio.py"])
-    monkeypatch.setattr(mcp_stdio.sys, "stdin", io.StringIO(""))
-    monkeypatch.setattr(mcp_stdio.sys, "stdout", io.StringIO())
-    runpy.run_module("nomosguard.mcp_stdio", run_name="__main__")
+    payload = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+    env = dict(
+        os.environ,
+        PYTHONPATH=str(_Path(__file__).resolve().parents[1] / "src"),
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "nomosguard.mcp_stdio"],
+        input=json.dumps(payload) + "\n",
+        capture_output=True, text=True, timeout=30, check=False, env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = [
+        json.loads(line) for line in result.stdout.splitlines() if line.strip()
+    ]
+    assert lines, "entrypoint produced no response (guard deleted?)"
+    assert lines[0]["id"] == 1
+    assert "result" in lines[0]

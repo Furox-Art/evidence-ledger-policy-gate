@@ -3,11 +3,11 @@
 > Status line is updated as work lands. Every number in this file comes from
 > an actual test run or CI run, never hand-computed.
 
-## Current state (verified 2026-10-30)
+## Current state (verified 2026-12-10)
 
 **Repository:** https://github.com/Furox-Art/evidence-ledger-policy-gate (public, Apache-2.0)
 **Version:** 0.7.13 — current release on PyPI and npm (see CHANGELOG.md)
-**Tests:** 1115 passed locally on Python 3.12 (2026-10-30 checkpoint)
+**Tests:** 1523 passed locally on Python 3.12 (2026-12-10 checkpoint)
 **CI:** green on Python 3.11 / 3.12 / 3.13 on Linux plus 3.12 on Windows, with
 zero-skipped-test and coverage gates (see `.github/workflows/ci.yml`)
 **Plan:** P1–P5 are delivered; each checkbox below records where the
@@ -69,7 +69,7 @@ Deliverables:
       duplicate-record idempotency), and an end-to-end ingest→derive→gate test.
       (`tests/test_ingest.py`, plus the CLI contract tests)
 
-Exit criteria: `python -m nomosguard.ingest.toolcall_jsonl sample.jsonl`
+Exit criteria: `python -m nomosguard.ingest.cli sample.jsonl`
 produces a verified ledger; every claim cites a verifiable line hash.
 
 ### P2 — Benchmark: attack scenarios with measured catch/miss/false-positive
@@ -136,8 +136,9 @@ Deliverables:
 
 ### P5 — First release
 
-- [x] PyPI trusted publisher + publish workflow. The package is named
-      `nomosguard` (not `furox-nomosguard`); `.github/workflows/release-pypi.yml`
+- [x] PyPI trusted publisher + publish workflow. The import package is
+      `nomosguard`; the distribution is `evidence-ledger-policy-gate`
+      (not `furox-nomosguard`); `.github/workflows/release-pypi.yml`
       publishes via trusted OIDC (`id-token: write`, `pypi` environment),
       and 0.7.10 carries a PEP 740 provenance attestation. The plan's gate
       held: the 0.1.0 wheel (2026-10-09) already contains `nomosguard/ingest/`

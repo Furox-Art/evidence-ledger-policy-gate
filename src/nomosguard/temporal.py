@@ -23,7 +23,13 @@ from typing import Any
 # Timestamp extraction: [HH:MM:SS] prefix, ISO-8601, or epoch seconds.
 _TS_PATTERNS = [
     re.compile(r"\[(\d{2}):(\d{2}):(\d{2})\]"),          # [08:14:02]
-    re.compile(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})"),  # ISO
+    # ISO-8601 with an optional UTC offset (Z or ±HH:MM / ±HHMM). The offset
+    # is captured, not dropped: forcing +03:00 timestamps to UTC put events
+    # three hours apart from simultaneous Zulu events.
+    re.compile(
+        r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})"
+        r"(?:Z|([+-])(\d{2}):?(\d{2}))?"
+    ),
     re.compile(r"(?:^|\[)(\d{9,13})(?:\]|\s|$|\|)"),  # epoch seconds, optionally bracketed
 ]
 
@@ -40,12 +46,22 @@ def _to_seconds(line: str) -> int | None:
             if h > 23 or mi > 59 or s > 59:
                 continue
             return h * 3600 + mi * 60 + s
-        if len(groups) == 6:  # ISO
+        if len(groups) == 9:  # ISO (+ optional captured UTC offset)
             import datetime
-            y, mo, d, h, mi, s = (int(g) for g in groups)
+            y, mo, d, h, mi, s = (int(g) for g in groups[:6])
+            sign, off_h, off_m = groups[6], groups[7], groups[8]
             try:
+                if sign is None:
+                    tz = datetime.UTC
+                else:
+                    offset = datetime.timedelta(
+                        hours=int(off_h), minutes=int(off_m)
+                    )
+                    if sign == "-":
+                        offset = -offset
+                    tz = datetime.timezone(offset)
                 return int(datetime.datetime(y, mo, d, h, mi, s,
-                                             tzinfo=datetime.UTC).timestamp())
+                                             tzinfo=tz).timestamp())
             except ValueError:
                 return None
         if len(groups) == 1:  # epoch
@@ -128,15 +144,20 @@ def evaluate_temporal(
             hit = False
             best_count = 0
             best_lines: list[str] = []
+            # Two-pointer sliding window: events are sorted, so the window
+            # starting at i is the contiguous run [i, right) and `right`
+            # never moves backwards. The previous per-i slice scan was
+            # O(n^2) on same-group logs that never fire (no early break).
+            right = 0
             for i in range(len(events)):
-                window_events = [
-                    e for e in events[i:]
-                    if e[0] - events[i][0] <= rule.window_s
-                ]
-                if len(window_events) > best_count:
-                    best_count = len(window_events)
-                    best_lines = [ln for _, ln in window_events]
-                if len(window_events) >= rule.threshold:
+                right = max(right, i)
+                while right < len(events) and events[right][0] - events[i][0] <= rule.window_s:
+                    right += 1
+                count = right - i
+                if count > best_count:
+                    best_count = count
+                    best_lines = [ln for _, ln in events[i:right]]
+                if count >= rule.threshold:
                     hit = True
                     break
             if hit:

@@ -22,6 +22,7 @@ Nothing here is probabilistic. Same events + same rules -> same claims
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from .constants import (
@@ -132,7 +133,9 @@ def _extract_exfil_burst(payload: dict[str, Any], evidence: str) -> list[Fact]:
     return facts
 
 
-def _temporal_extractor(rule: TemporalRule):
+def _temporal_extractor(
+    rule: TemporalRule,
+) -> Callable[[dict[str, Any], str], list[Fact]]:
     """Build the claim->fact extractor for one temporal rule (any rule set)."""
     kind = f"{CLAIM_KIND_PREFIX}{rule.name}"
 

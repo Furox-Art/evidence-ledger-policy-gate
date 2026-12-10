@@ -196,7 +196,10 @@ def normalize_json(line: str) -> NormalizedLine | None:
         return None
     try:
         rec = json.loads(line)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
+        # JSONDecodeError is a ValueError; a >4300-digit int raises a plain
+        # ValueError from the parser and deep nesting raises RecursionError.
+        # All three mean "not a usable JSON object line" here.
         return None
     if not isinstance(rec, dict):
         return None
@@ -275,7 +278,7 @@ def normalize_gelf(line: str) -> NormalizedLine | None:
         return None
     try:
         rec = json.loads(stripped)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(rec, dict) or "version" not in rec or "host" not in rec:
         return None  # JSON but not GELF

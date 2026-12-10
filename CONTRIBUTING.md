@@ -62,6 +62,11 @@ Other checks worth running before you open a pull request:
 | `python -m nomosguard.demo_e2e` | One incident through every deterministic layer, including stage 8: every documented failure mode is triggered and still fails closed. Exits non-zero if one stops doing so. |
 | `python -m nomosguard.benchmark.run_suite_main` | The tool-call benchmark still passes its committed expectations. |
 | `python -m nomosguard.benchmark.security_main` | The security benchmark still passes its committed expectations. |
+| `pre-commit run --all-files` | The pre-commit hooks pass (`.github/workflows/pre-commit.yml`). |
+| `python scripts/determinism_matrix.py ...` | The determinism matrix still passes (`.github/workflows/determinism-matrix.yml`). |
+| Fuzz targets (Atheris) | The parser fuzz jobs pass (`.github/workflows/fuzz.yml`, CI-only). |
+| `mkdocs build --site-dir site` | The documentation site builds (`.github/workflows/docs.yml`). |
+| CodeQL analysis | No PR-blocking local command; results land on the PR (`.github/workflows/codeql.yml`). |
 
 The Linux CI job runs the suite with `-rs`, `--cov=nomosguard`,
 `--cov-branch`, `--cov-report=term-missing`, and a coverage floor, and it fails
@@ -156,6 +161,12 @@ publish.
 | `src/nomosguard/evidence_export.py` | Reproducible, digest-pinned attestation bundles |
 | `src/nomosguard/signatures*.py`, `temporal*.py` | Deterministic signature and time-window layers |
 | `src/nomosguard/containment.py` | Gate decisions as allowlist-gated, dry-run action plans |
+| `src/nomosguard/traffic/` | Watch proxy, local CA, daemon, and fail-closed report |
+| `src/nomosguard/cli.py` | `watch` subcommands (start/stop/status/report) |
+| `src/nomosguard/vuln_db.py`, `service_cve_map.py` | NVD client with disk cache; offline service-to-CVE candidates |
+| `src/nomosguard/ledger_wal.py`, `ledger_lock.py` | Write-ahead log and multi-writer locking |
+| `src/nomosguard/log_normalize.py`, `schema.py`, `constants.py` | Log-shape adapters, the record message contract, shared vocabularies |
+| `src/nomosguard/digest_pins.py`, `facts_traffic.py` | Digest-pin manifests; traffic-claim fact extractors |
 | `tests/` | Unit, tamper, adversarial, determinism, and contract suites |
 | `docs/` | Real-corpus measurement and its stated limits |
 

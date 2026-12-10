@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -116,8 +117,11 @@ def test_resolve_digest_pin_normalizes_case() -> None:
 
 
 def test_strict_loads_rejects_deep_nesting_as_value_error() -> None:
+    # Depth beyond every supported C recursion limit (the exact threshold
+    # varies by interpreter build; 5000 parses fine on some): the contract
+    # under test is RecursionError -> ValueError, never a raw crash.
     with pytest.raises(ValueError, match="nesting"):
-        _strict_loads("[" * 5000 + "]" * 5000)
+        _strict_loads("[" * 100000 + "]" * 100000)
 
 
 def test_executor_rejects_empty_argv_without_raising() -> None:
@@ -429,4 +433,816 @@ def test_field_scoped_signature_captures_field_value() -> None:
     matches = match_all(["src=1.2.3.4 eventid=4625 failed password"], [sig])
     assert len(matches) == 1
     assert matches[0].captured == ("4625",)
+
+
+# --- Final hunt (2026-12-10): bounded execution, typed structural fields,
+# --- link-safe writes, and crash-contract fixes. Test-first regressions.
+
+def test_temporal_iso_offset_is_applied() -> None:
+    from nomosguard.temporal import _to_seconds
+
+    assert _to_seconds("2026-01-01T03:00:00+03:00") == _to_seconds("2026-01-01T00:00:00Z")
+    assert _to_seconds("2025-12-31T19:00:00-05:00") == _to_seconds("2026-01-01T00:00:00Z")
+    assert _to_seconds("2026-01-01T00:00:00") == _to_seconds("2026-01-01T00:00:00Z")
+    assert _to_seconds("2026-01-01T03:00:00+0300") == _to_seconds("2026-01-01T00:00:00Z")
+
+
+def test_temporal_window_scan_is_linear_and_still_fires() -> None:
+    import time
+
+    from nomosguard.temporal import TemporalRule, evaluate_temporal
+
+    rule = TemporalRule(
+        name="brute", group_by=r"src=(\S+)", match=r"failed",
+        threshold=5, window_s=60, fact_relation="bruteForceDetected",
+    )
+    spaced = [f"[{1_700_000_000 + i * 1000}] failed src=10.0.0.1" for i in range(16000)]
+    started = time.perf_counter()
+    result = evaluate_temporal(spaced, [rule])
+    assert time.perf_counter() - started < 2
+    assert result.facts == []
+
+    burst = [f"[{1_700_000_000 + i}] failed src=10.0.0.2" for i in range(6)]
+    assert evaluate_temporal(burst, [rule]).facts == [
+        ("10.0.0.2", "bruteForceDetected", "brute_force")
+    ]
+
+
+def test_gate_chain_preserves_trace_order() -> None:
+    from nomosguard.gate import PolicyGate, PolicyRule
+    from nomosguard.rules import Fact, Pattern, Rule, RuleEngine
+
+    engine = RuleEngine([Rule(
+        name="reach2",
+        body=(Pattern("?s", "rel", "?o"), Pattern("?o", "rel", "?t")),
+        head=Pattern("?s", "rel2", "?t"),
+    )])
+    engine.add_fact(Fact("a", "rel", "b", ("k1",)))
+    engine.add_fact(Fact("b", "rel", "c", ("k2",)))
+    engine.derive()
+    gate = PolicyGate(
+        [PolicyRule(name="g1", match_relation="rel2", decision="ALERT")],
+        fallback="BLOCK",
+    )
+    decisions = gate.evaluate(engine)
+    assert len(decisions) == 1
+    assert decisions[0].chain[0] == "derived: a -rel2-> c"
+    assert any(line.startswith("  rule reach2:") for line in decisions[0].chain[1:])
+
+
+def test_cvss_and_severity_reject_nonfinite_and_out_of_range() -> None:
+    from nomosguard.vuln_db import cvss_from_cve, severity_for_score
+
+    def cve(score: object) -> dict:
+        return {"metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": score}}]}}
+
+    assert cvss_from_cve(cve(10**400)) is None
+    assert cvss_from_cve(cve(float("inf"))) is None
+    assert cvss_from_cve(cve(11.0)) is None
+    assert cvss_from_cve(cve(9.8)) == 9.8
+    assert severity_for_score(float("inf")) == "UNKNOWN"
+    assert severity_for_score(11.0) == "UNKNOWN"
+    assert severity_for_score(-1.0) == "UNKNOWN"
+    assert severity_for_score(9.8) == "CRITICAL"
+
+
+def test_vuln_cache_ttl_rejects_invalid_cached_at(tmp_path: Path) -> None:
+    import json as _json
+
+    from nomosguard.vuln_db import CachedNVDClient
+
+    cve = {"id": "CVE-2026-0001", "descriptions": []}
+    client = CachedNVDClient(cache_dir=tmp_path, offline=True)
+    for bad in (10**400, float("nan"), float("inf"), True):
+        cache_file = tmp_path / "CVE-2026-0001.json"
+        cache_file.write_text(
+            _json.dumps({"cve": cve, "cached_at": bad}), encoding="utf-8"
+        )
+        assert client.get_cve("CVE-2026-0001") is None
+
+
+def test_vuln_search_limit_and_container_guards() -> None:
+    from nomosguard.vuln_db import CachedNVDClient, describe_cve
+
+    client = CachedNVDClient(offline=False)
+
+    def boom(params: object) -> None:
+        raise AssertionError("network must not be called for invalid limits")
+
+    client._request = boom  # type: ignore[method-assign]
+    assert client.search_by_keyword("openssh", limit=float("nan")) == []  # type: ignore[arg-type]
+    assert client.search_by_keyword("openssh", limit=float("inf")) == []  # type: ignore[arg-type]
+    assert client.search_by_keyword("openssh", limit="3") == []  # type: ignore[arg-type]
+    assert client.search_by_keyword("openssh", limit=True) == []  # type: ignore[arg-type]
+    assert client.search_by_keyword("openssh", limit=0) == []
+    assert describe_cve({"descriptions": 5}) == ""
+    client._request = lambda params: {"vulnerabilities": 5}  # type: ignore[method-assign]
+    assert client.search_by_keyword("openssh") == []
+
+
+def test_structural_int_fields_reject_bool_and_float(tmp_path: Path) -> None:
+    from nomosguard import evidence_export as ee
+    from nomosguard.policy import PolicyConfigError, load_policy
+
+    for bad in ("true", "1.0"):
+        policy_path = tmp_path / f"policy-{bad}.json"
+        policy_path.write_text(
+            '{"format": "nomosguard-policy", "format_version": ' + bad
+            + ', "rules": [], "gate": []}',
+            encoding="utf-8",
+        )
+        with pytest.raises(PolicyConfigError, match="format version"):
+            load_policy(policy_path)
+
+    ledger = EvidenceLedger()
+    ledger.append(_claim({"agent": "a"}))
+    ledger_path = tmp_path / "ledger.jsonl"
+    ledger.save(ledger_path)
+    text = ledger_path.read_text(encoding="utf-8")
+    for bad in ("true", "1.0"):
+        tampered = text.replace('"entries": 1', f'"entries": {bad}', 1)
+        assert tampered != text
+        bad_path = tmp_path / f"ledger-{bad}.jsonl"
+        bad_path.write_text(tampered, encoding="utf-8")
+        with pytest.raises(LedgerFileError, match="entries"):
+            EvidenceLedger.load(bad_path)
+
+    bundle = _bundle()
+    bundle["metadata"]["entry_count"] = True
+    with pytest.raises(ExportError, match="entry_count"):
+        verify_export_bundle(bundle)
+    bundle = _bundle()
+    bundle["entries"][0]["claim"]["evil_extra"] = 1
+    bundle["digest"] = ee.bundle_digest(bundle)
+    with pytest.raises(ExportError, match="unknown"):
+        verify_export_bundle(bundle)
+
+
+def test_huge_int_inputs_do_not_crash_lenient_parsers(tmp_path: Path) -> None:
+    from nomosguard.log_normalize import normalize_gelf, normalize_json
+    from nomosguard.service_cve_map import cves_for_service
+    from nomosguard.traffic.watch import load_state, load_trust_marker, watch_dir
+
+    huge = "1" + "0" * 5000
+    assert normalize_json('{"timestamp": ' + huge + ', "event": "x"}') is None
+    assert normalize_gelf('{"version": "1.1", "host": "h", "short_message": ' + huge + "}") is None
+    assert isinstance(cves_for_service("OpenSSH", "1." + "9" * 5000), list)
+
+    ws = tmp_path / "ws"
+    (watch_dir(ws)).mkdir(parents=True)
+    (watch_dir(ws) / "state.json").write_text(
+        '{"running": true, "pid": ' + huge + "}", encoding="utf-8"
+    )
+    assert load_state(ws) is None
+    (watch_dir(ws) / "trust.json").write_bytes(b"\xff\xfe")
+    assert load_trust_marker(ws) is None
+
+
+def test_benchmark_clock_out_of_range_is_value_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nomosguard.benchmark.clock import run_at
+
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "999999999999999999999")
+    with pytest.raises(ValueError, match="range"):
+        run_at()
+
+
+def test_claim_deep_payload_is_typed_refusal_not_recursion() -> None:
+    from nomosguard.ledger import UnevidencedClaimError
+
+    deep: object = 1
+    for _ in range(5000):
+        deep = [deep]
+    with pytest.raises(UnevidencedClaimError):
+        Claim(kind="tool_call", payload={"args": deep}, evidence="x")  # type: ignore[arg-type]
+
+
+def test_ingest_adapters_reject_bad_lines_and_keep_good_ones(tmp_path: Path) -> None:
+    from nomosguard.ingest.policy_jsonl import ingest_policy_jsonl
+    from nomosguard.ingest.toolcall_jsonl import ingest_toolcall_jsonl
+    from nomosguard.ingest.vuln_jsonl import ingest_vuln_jsonl
+
+    good_tool = b'{"agent":"a","tool":"t","args":{}}\n'
+    deep_tool = b'{"agent":"a","tool":"t","args":{"x":' + b"[" * 5000 + b"]" * 5000 + b"}}\n"
+    tool_path = tmp_path / "tools.jsonl"
+    tool_path.write_bytes(good_tool + b"\xff\xfe broken\n" + deep_tool + good_tool)
+    ledger = EvidenceLedger()
+    result = ingest_toolcall_jsonl(ledger, tool_path)
+    assert result.accepted == 1
+    assert result.duplicates == 1
+    assert len(result.rejected) == 2
+    assert result.total_lines == 4
+
+    vuln_path = tmp_path / "vulns.jsonl"
+    vuln_path.write_bytes(b"\xff\n")
+    vuln_result = ingest_vuln_jsonl(EvidenceLedger(), vuln_path)
+    assert vuln_result.accepted == 0
+    assert len(vuln_result.rejected) == 1
+
+    policy_path = tmp_path / "policies.jsonl"
+    policy_path.write_bytes(b"\xff\n")
+    policy_result = ingest_policy_jsonl(EvidenceLedger(), policy_path)
+    assert policy_result.accepted == 0
+    assert len(policy_result.rejected) == 1
+
+
+def test_certs_remove_does_not_delete_through_symlink(tmp_path: Path) -> None:
+    from nomosguard.traffic.certs import CertificateAuthority
+
+    root = tmp_path / "pki"
+    (root / "leafs").mkdir(parents=True)
+    (root / "ca.key").write_text("k", encoding="utf-8")
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("keep", encoding="utf-8")
+    link = root / "leafs" / "escape"
+    try:
+        link.symlink_to(victim, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation unavailable on this platform")
+    CertificateAuthority(root).remove()
+    assert (victim / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert not (root / "ca.key").exists()
+
+    # The root itself planted as a symlink must not redirect the recursive
+    # delete into its target either.
+    real_root = tmp_path / "real-pki"
+    real_root.mkdir()
+    (real_root / "ca.key").write_text("k", encoding="utf-8")
+    root_link = tmp_path / "pki-link"
+    try:
+        root_link.symlink_to(real_root, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation unavailable on this platform")
+    CertificateAuthority(root_link).remove()
+    assert (real_root / "ca.key").read_text(encoding="utf-8") == "k"
+
+
+def test_watch_stop_refuses_to_signal_unverified_pid(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+    import time as _time
+
+    from nomosguard import cli as nomos_cli
+    from nomosguard.traffic.watch import watch_dir, write_state
+
+    sleeper = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"]
+    )
+    try:
+        write_state(tmp_path, {"running": True, "pid": sleeper.pid})
+        assert (watch_dir(tmp_path) / "state.json").is_file()
+        code = nomos_cli.main(["watch", "stop", str(tmp_path), "--timeout", "1"])
+        assert code == 2
+        _time.sleep(0.2)
+        assert sleeper.poll() is None
+    finally:
+        sleeper.terminate()
+        sleeper.wait(timeout=10)
+
+
+def test_atomic_writes_do_not_follow_planted_links(tmp_path: Path) -> None:
+    from nomosguard.ledger_wal import WalError, checkpoint
+    from nomosguard.mcp_server import _writable_ledger_target
+    from nomosguard.traffic.watch import write_state
+
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+
+    workspace = tmp_path / "ws"
+    (workspace / ".nomosguard" / "watch").mkdir(parents=True)
+    link = workspace / ".nomosguard" / "watch" / "state.json.tmp"
+    try:
+        link.symlink_to(victim)
+    except OSError:
+        pytest.skip("symlink creation unavailable on this platform")
+    write_state(workspace, {"running": False})
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+    ledger_path = tmp_path / "ledger.jsonl"
+    ledger_path.write_text("", encoding="utf-8")
+    probe_link = tmp_path / ".fresh.jsonl.write-test"
+    probe_link.symlink_to(victim)
+    with pytest.raises(LedgerFileError):
+        _writable_ledger_target(tmp_path / "fresh.jsonl")
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+    wal_victim = tmp_path / "wal-victim.txt"
+    wal_victim.write_text("keep", encoding="utf-8")
+    wal_link = tmp_path / "ledger.jsonl.wal"
+    wal_link.symlink_to(wal_victim)
+    with pytest.raises(WalError):
+        checkpoint(ledger_path)
+    assert wal_victim.read_text(encoding="utf-8") == "keep"
+
+
+def test_classify_strips_url_userinfo() -> None:
+    from nomosguard.traffic import TrafficRequest, classify_request
+    from nomosguard.traffic.classify import _detect_urls
+
+    found = _detect_urls("see https://alice:URLPASSWORD123@evil.example.com/p?q=1")
+    assert found == ("https://evil.example.com/p",)
+    request = TrafficRequest(
+        method="POST", host="api.test", port=443, path="/x",
+        headers={}, body=b"fetch https://bob:hunter2@example.com/a",
+    )
+    classification = classify_request(request)
+    assert "hunter2" not in repr(classification.detected_urls)
+    assert "bob" not in repr(classification.detected_urls)
+
+
+def test_proxy_record_preserves_external_append(tmp_path: Path) -> None:
+    from nomosguard.ledger_lock import append_locked
+    from nomosguard.traffic import TrafficRequest, build_claim_payload, classify_request
+    from nomosguard.traffic.proxy import TrafficProxy
+
+    ledger_path = tmp_path / "ledger.jsonl"
+    seed = EvidenceLedger()
+    seed.append(_claim({"agent": "seed"}))
+    seed.save(ledger_path)
+
+    proxy = TrafficProxy(
+        object(),  # type: ignore[arg-type]
+        ledger=EvidenceLedger.load(ledger_path),
+        ledger_path=ledger_path,
+        enforcement=False,
+    )
+    append_locked(
+        ledger_path,
+        Claim(kind="tool_call", payload={"agent": "external"}, evidence="external evidence"),
+        wal=False,
+    )
+    request = TrafficRequest(
+        method="GET", host="api.test", port=443, path="/health", headers={}, body=b"",
+    )
+    proxy.record(request, classify_request(request), build_claim_payload(request, classify_request(request)))
+    kinds = [entry.claim.kind for entry in EvidenceLedger.load(ledger_path).entries]
+    assert "tool_call" in kinds
+    assert any(kind.startswith("traffic") for kind in kinds)
+
+
+def test_derive_budget_refuses_runaway_derivation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nomosguard import rules as rules_module
+    from nomosguard.rules import DerivationBudgetError, Fact, Pattern, Rule, RuleEngine
+
+    monkeypatch.setattr(rules_module, "MAX_DERIVATION_STEPS", 3)
+    engine = RuleEngine([Rule(
+        name="r",
+        body=(Pattern("?s", "base_rel", "?o"),),
+        head=Pattern("?s", "derived_rel", "?o"),
+    )])
+    for index in range(10):
+        engine.add_fact(Fact(f"a{index}", "base_rel", "b", ("body_kind",)))
+    with pytest.raises(DerivationBudgetError):
+        engine.derive()
+
+
+def test_bounded_reads_refuse_oversize_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nomosguard import ledger as ledger_module
+    from nomosguard.policy import PolicyConfigError, load_policy
+
+    ledger = EvidenceLedger()
+    ledger.append(_claim({"agent": "a"}))
+    ledger_path = tmp_path / "ledger.jsonl"
+    ledger.save(ledger_path)
+    monkeypatch.setattr(ledger_module, "MAX_LEDGER_BYTES", 16)
+    with pytest.raises(LedgerFileError, match="exceeds"):
+        EvidenceLedger.load(ledger_path)
+
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        '{"format": "nomosguard-policy", "format_version": 1, "rules": [], "gate": []}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ledger_module, "MAX_LEDGER_BYTES", 16 * 1024 * 1024)
+    from nomosguard import policy as policy_module
+
+    monkeypatch.setattr(policy_module, "MAX_POLICY_BYTES", 16)
+    with pytest.raises(PolicyConfigError, match="exceeds"):
+        load_policy(policy_path)
+
+
+def test_trust_runner_failures_are_reported_not_raised(tmp_path: Path) -> None:
+    import subprocess as _sp
+
+    from nomosguard.traffic.certs import install_trust, uninstall_trust
+
+    cert = tmp_path / "ca.crt.pem"
+    cert.write_text("x", encoding="utf-8")
+
+    def missing(argv: object) -> None:
+        raise FileNotFoundError("certutil missing")
+
+    def timing_out(argv: object) -> None:
+        raise _sp.TimeoutExpired(cmd=["security"], timeout=60)
+
+    ok, detail = install_trust(cert, runner=missing, platform="linux")
+    assert ok is False and "certutil missing" in detail
+    ok, detail = uninstall_trust(cert, runner=timing_out, platform="darwin")
+    assert ok is False and "timed out" in detail
+
+
+def test_private_write_and_output_link_never_follow_symlinks(tmp_path: Path) -> None:
+    from nomosguard.traffic.certs import _clear_output_link, _write_private
+
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    target = tmp_path / "ca.cnf"
+    try:
+        target.symlink_to(victim)
+    except OSError:
+        pytest.skip("symlink creation unavailable on this platform")
+    _write_private(target, "new-config")
+    assert victim.read_text(encoding="utf-8") == "keep"
+    assert target.read_text(encoding="utf-8") == "new-config"
+    assert not target.is_symlink()
+
+    out_victim = tmp_path / "out-victim.txt"
+    out_victim.write_text("keep", encoding="utf-8")
+    out_link = tmp_path / "leaf.key.pem"
+    out_link.symlink_to(out_victim)
+    _clear_output_link(out_link)
+    assert not out_link.exists()
+    assert out_victim.read_text(encoding="utf-8") == "keep"
+
+
+def test_proxy_upstream_body_and_trailer_caps() -> None:
+    import io
+
+    from nomosguard.traffic import proxy as proxy_module
+    from nomosguard.traffic.proxy import ProxyError, _read_chunked, _read_upstream_body
+
+    class FakeResponse:
+        def __init__(self, payload: bytes) -> None:
+            self._buf = io.BytesIO(payload)
+
+        def read(self, size: int = -1) -> bytes:
+            return self._buf.read(size)
+
+    assert _read_upstream_body(FakeResponse(b"ok")) == b"ok"  # type: ignore[arg-type]
+    original = proxy_module.MAX_BODY_BYTES
+    proxy_module.MAX_BODY_BYTES = 4
+    try:
+        with pytest.raises(ProxyError, match="exceeds"):
+            _read_upstream_body(FakeResponse(b"12345"))  # type: ignore[arg-type]
+    finally:
+        proxy_module.MAX_BODY_BYTES = original
+
+    trailer_flood = b"0\r\n" + b"X-Trailer: y\r\n" * 5000
+    with pytest.raises(ProxyError, match="trailers"):
+        _read_chunked(io.BytesIO(trailer_flood))
+
+
+def test_wal_checkpoint_refuses_hardlinked_wal(tmp_path: Path) -> None:
+    from nomosguard.ledger_wal import WalError, checkpoint
+
+    ledger_path = tmp_path / "ledger.jsonl"
+    ledger_path.write_text("", encoding="utf-8")
+    wal_path = tmp_path / "ledger.jsonl.wal"
+    wal_path.write_text("", encoding="utf-8")
+    alias = tmp_path / "alias.wal"
+    try:
+        os.link(wal_path, alias)
+    except OSError:
+        pytest.skip("hardlinks unavailable on this platform")
+    with pytest.raises(WalError, match="hardlink"):
+        checkpoint(ledger_path)
+
+
+def test_wal_checkpoint_stat_failure_still_empties(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import Path as _P
+
+    from nomosguard.ledger_wal import checkpoint
+
+    ledger_path = tmp_path / "ledger.jsonl"
+    EvidenceLedger().save(ledger_path)
+    wal_path = tmp_path / "ledger.jsonl.wal"
+    wal_path.write_text("torn-line\n", encoding="utf-8")
+    original_stat = _P.stat
+    wal_stat_calls = {"n": 0}
+
+    def flaky_stat(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if self == wal_path and kwargs.get("follow_symlinks", True):
+            wal_stat_calls["n"] += 1
+            if wal_stat_calls["n"] == 2:
+                # First following call is checkpoint's is_file(); the
+                # checkpoint branch's own stat() is simulated to fail.
+                # Later calls (recover's reads) behave normally.
+                raise OSError("simulated stat failure")
+        return original_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(_P, "stat", flaky_stat)
+    # The torn WAL line is dropped (1), and the WAL is still emptied even
+    # though the hardlink-count stat failed.
+    assert checkpoint(ledger_path) == 1
+    monkeypatch.undo()
+    assert wal_path.read_text(encoding="utf-8") == ""
+
+
+def test_mcp_probe_leftover_regular_file_is_cleared(tmp_path: Path) -> None:
+    from nomosguard.mcp_server import _writable_ledger_target
+
+    probe = tmp_path / ".fresh.jsonl.write-test"
+    probe.write_text("leftover", encoding="utf-8")
+    _writable_ledger_target(tmp_path / "fresh.jsonl")  # must not raise
+    assert not probe.exists()
+
+
+def test_mcp_gate_denied_becomes_denied_dict(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nomosguard.gate import GateDenied, PolicyGate
+    from nomosguard.mcp_server import NomosGuardSession
+
+    def refuse(self, engine):  # type: ignore[no-untyped-def]
+        raise GateDenied("gate refused")
+
+    monkeypatch.setattr(PolicyGate, "evaluate_with_fallback", refuse)
+    result = NomosGuardSession().decide()
+    assert result["denied"] is True
+    assert "gate refused" in result["reason"]
+
+
+def test_log_normalize_timestamp_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nomosguard import log_normalize
+    from nomosguard.log_normalize import _canonical_timestamp
+
+    # Invalid calendar date in ISO shape: falls through to time-only form.
+    assert _canonical_timestamp("2026-13-45T99:99:99") == "99:99:99"
+    # Timezone-aware ISO is converted to UTC.
+    assert _canonical_timestamp("2026-01-01T03:00:00+03:00") == "2026-01-01T00:00:00Z"
+
+    real_datetime = log_normalize.datetime
+
+    class BoomDateTime(real_datetime):
+        @classmethod
+        def fromtimestamp(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+            raise OverflowError("out of range")
+
+    monkeypatch.setattr(log_normalize, "datetime", BoomDateTime)
+    assert _canonical_timestamp("1700000000") == "00:00:00"
+
+
+def test_temporal_extractor_empty_subject_yields_no_fact() -> None:
+    from nomosguard.temporal import TemporalRule
+    from nomosguard.temporal_bridge import _temporal_extractor
+
+    rule = TemporalRule(
+        name="brute_force", group_by=r"(\S+)", match="failed",
+        threshold=1, window_s=60, fact_relation="bruteForceDetected",
+    )
+    extract = _temporal_extractor(rule)
+    assert extract({"subject": "  "}, "evidence") == []
+    assert extract({"subject": "10.0.0.1"}, "evidence")[0].subject == "10.0.0.1"
+
+
+def test_captures_for_skips_missing_field_value() -> None:
+    from nomosguard.signatures import Signature, _captures_for
+
+    sig = Signature(
+        id="T-1", title="t", level="low",
+        detection=(("field:missing", "needle"),),
+    )
+    assert _captures_for("a needle line", sig) == ()
+
+
+def test_temporal_negative_window_never_fires() -> None:
+    from nomosguard.temporal import TemporalRule, evaluate_temporal
+
+    rule = TemporalRule(
+        name="never", group_by=r"src=(\S+)", match="failed",
+        threshold=1, window_s=-1, fact_relation="neverFires",
+    )
+    lines = [f"[{1_700_000_000 + i}] failed src=10.0.0.1" for i in range(5)]
+    assert evaluate_temporal(lines, [rule]).facts == []
+
+
+def test_watch_atomic_json_failure_cleans_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nomosguard.traffic import watch as watch_module
+
+    def fail_replace(src, dst):  # type: ignore[no-untyped-def]
+        raise OSError("replace refused")
+
+    monkeypatch.setattr(watch_module.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace refused"):
+        watch_module.write_state(tmp_path, {"running": False})
+    leftovers = list((tmp_path / ".nomosguard" / "watch").glob("*.tmp"))
+    assert leftovers == []
+
+
+def test_watch_state_oversize_and_append_session_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nomosguard.ledger_lock import append_locked
+    from nomosguard.traffic import watch as watch_module
+
+    monkeypatch.setattr(watch_module, "MAX_STATE_BYTES", 8)
+    state_file = watch_module.state_path(tmp_path)
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text('{"running": false, "pid": 12345}', encoding="utf-8")
+    assert watch_module.load_state(tmp_path) is None
+    monkeypatch.undo()
+
+    ledger_path = tmp_path / "ledger.jsonl"
+    seed = EvidenceLedger()
+    seed.append(_claim({"agent": "seed"}))
+    seed.save(ledger_path)
+    stale = EvidenceLedger.load(ledger_path)
+    append_locked(
+        ledger_path,
+        Claim(kind="tool_call", payload={"agent": "external"}, evidence="external evidence"),
+        wal=False,
+    )
+    entry = watch_module.append_session(
+        stale,
+        {"session_id": "s1", "requests": 3},
+        ledger_path=ledger_path,
+    )
+    assert entry.seq == 3
+    kinds = [e.claim.kind for e in EvidenceLedger.load(ledger_path).entries]
+    assert kinds == ["tool_call", "tool_call", "traffic_session"]
+
+    # Missing file branch: appends to the caller's ledger and creates it.
+    fresh_path = tmp_path / "fresh.jsonl"
+    fresh = EvidenceLedger()
+    entry2 = watch_module.append_session(
+        fresh, {"session_id": "s2", "requests": 0}, ledger_path=fresh_path
+    )
+    assert entry2.seq == 1
+    assert EvidenceLedger.load(fresh_path).entries[0].claim.kind == "traffic_session"
+
+
+def test_vuln_db_remaining_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nomosguard import vuln_db
+    from nomosguard.vuln_db import CachedNVDClient, severity_for_score
+
+    assert severity_for_score(10**400) == "UNKNOWN"
+
+    client = CachedNVDClient(cache_dir=tmp_path, offline=False)
+    client._request = lambda params: {"vulnerabilities": 5}  # type: ignore[method-assign]
+    assert client.get_cve("CVE-2026-0001") is None
+
+    def fail_replace(src, dst):  # type: ignore[no-untyped-def]
+        raise OSError("replace refused")
+
+    monkeypatch.setattr(vuln_db.os, "replace", fail_replace)
+    client._write_disk_cache("CVE-2026-0001", {"id": "CVE-2026-0001"})  # must not raise
+    assert list(tmp_path.glob("*.tmp")) == []
+
+    monkeypatch.setattr(vuln_db, "MAX_NVD_RESPONSE_BYTES", 4)
+
+    class BigResponse:
+        def __enter__(self):  # type: ignore[no-untyped-def]
+            return self
+
+        def __exit__(self, *args):  # type: ignore[no-untyped-def]
+            return False
+
+        def read(self, size=-1):  # type: ignore[no-untyped-def]
+            return b"12345"
+
+    monkeypatch.setattr(
+        vuln_db.urllib.request, "urlopen", lambda req, timeout=None: BigResponse()
+    )
+    fresh_client = CachedNVDClient(cache_dir=tmp_path, offline=False)
+    assert fresh_client._request({"cveId": "CVE-2026-0001"}) is None
+
+
+def test_write_private_rewrites_existing_regular_file(tmp_path: Path) -> None:
+    from nomosguard.traffic.certs import _write_private
+
+    target = tmp_path / "ca.cnf"
+    _write_private(target, "first")
+    _write_private(target, "second")
+    assert target.read_text(encoding="utf-8") == "second"
+
+
+def test_classify_url_port_and_ipv6_boundaries() -> None:
+    from nomosguard.traffic.classify import _detect_urls
+
+    assert _detect_urls("https://example.com:99999/x") == ()
+    assert _detect_urls("https://[::1]:8443/p") == ("https://[::1]:8443/p",)
+
+
+def test_mcp_stdio_module_main_guard_executes(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io as _io
+    import runpy
+
+    payload = json.dumps(
+        {"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {}}
+    )
+    out = _io.StringIO()
+    monkeypatch.setattr("sys.argv", ["mcp_stdio.py"])
+    monkeypatch.setattr("sys.stdin", _io.StringIO(payload + "\n"))
+    monkeypatch.setattr("sys.stdout", out)
+    runpy.run_module("nomosguard.mcp_stdio", run_name="__main__")
+    lines = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+    assert lines and lines[0]["id"] == 7
+
+
+def test_ingest_oversize_line_is_drained_and_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nomosguard.ingest import _lines
+    from nomosguard.ingest.toolcall_jsonl import ingest_toolcall_jsonl
+
+    monkeypatch.setattr(_lines, "MAX_INGEST_LINE_BYTES", 64)
+    good1 = b'{"agent":"a","tool":"t1","args":{}}\n'
+    good2 = b'{"agent":"a","tool":"t2","args":{}}\n'
+    path = tmp_path / "tools.jsonl"
+    path.write_bytes(good1 + b"x" * 200 + b"\n" + good2)
+    result = ingest_toolcall_jsonl(EvidenceLedger(), path)
+    assert result.accepted == 2
+    assert result.total_lines == 3
+    assert len(result.rejected) == 1
+    assert "exceeds" in result.rejected[0]["reason"]
+
+    # Oversize final line with no trailing newline: the drain hits EOF.
+    eof_path = tmp_path / "tools-eof.jsonl"
+    eof_path.write_bytes(good1 + b"x" * 200)
+    eof_result = ingest_toolcall_jsonl(EvidenceLedger(), eof_path)
+    assert eof_result.accepted == 1
+    assert len(eof_result.rejected) == 1
+
+
+def test_ingest_cli_save_failure_is_clean_fatal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nomosguard.ingest.cli import main as ingest_main
+
+    logfile = tmp_path / "tools.jsonl"
+    logfile.write_text('{"agent":"a","tool":"t","args":{}}\n', encoding="utf-8")
+
+    def fail_save(self, path):  # type: ignore[no-untyped-def]
+        raise PermissionError("read-only ledger file")
+
+    monkeypatch.setattr(EvidenceLedger, "save", fail_save)
+    code = ingest_main([str(logfile), "--ledger", str(tmp_path / "ledger.jsonl")])
+    assert code == 2
+
+
+def test_digest_pin_manifest_oversize_is_typed_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nomosguard import digest_pins
+
+    manifest = tmp_path / "pins.txt"
+    manifest.write_text("sha256:" + "a" * 64 + "  ledger.jsonl\n", encoding="utf-8")
+    monkeypatch.setattr(digest_pins, "MAX_DIGEST_MANIFEST_BYTES", 16)
+    with pytest.raises(DigestPinError, match="exceeds"):
+        digest_pins.resolve_digest_pin(f"@{manifest}")
+
+
+def test_hypothesis_tracker_legacy_trace_without_matched_keys() -> None:
+    from nomosguard.hypothesis import HypothesisTracker
+    from nomosguard.rules import Fact, Pattern, Rule, RuleEngine
+
+    engine = RuleEngine([Rule(
+        name="r",
+        body=(Pattern("?s", "body_rel", "?o"),),
+        head=Pattern("a", "derived_rel", "o"),
+    )])
+    engine.add_fact(Fact("a", "body_rel", "b", ("body_kind",)))
+    engine.derive()
+    for step in engine.derivation_trace:
+        step.pop("matched_on_keys", None)
+    tracker = HypothesisTracker.from_engine(engine)
+    assert tracker.hypotheses
+
+
+def test_cleanup_unlink_failures_are_suppressed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nomosguard.traffic import watch as watch_module
+    from nomosguard.vuln_db import CachedNVDClient
+
+    def fail_unlink(path):  # type: ignore[no-untyped-def]
+        raise OSError("unlink refused")
+
+    def fail_replace(src, dst):  # type: ignore[no-untyped-def]
+        raise OSError("replace refused")
+
+    monkeypatch.setattr(watch_module.os, "replace", fail_replace)
+    monkeypatch.setattr(watch_module.os, "unlink", fail_unlink)
+    with pytest.raises(OSError, match="replace refused"):
+        watch_module.write_state(tmp_path, {"running": False})
+
+    from nomosguard import vuln_db
+
+    monkeypatch.setattr(vuln_db.os, "replace", fail_replace)
+    monkeypatch.setattr(vuln_db.os, "unlink", fail_unlink)
+    client = CachedNVDClient(cache_dir=tmp_path, offline=False)
+    client._write_disk_cache("CVE-2026-0002", {"id": "CVE-2026-0002"})  # must not raise
+
+
+def test_determinism_compare_missing_manifest_is_usage_error(tmp_path: Path) -> None:
+    import subprocess as _sp
+    import sys as _sys
+
+    engine = Path(__file__).resolve().parents[1] / "scripts" / "determinism_matrix.py"
+    missing = tmp_path / "nope.json"
+    result = _sp.run(
+        [_sys.executable, str(engine), "compare", str(missing), str(missing)],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 2
+    assert "Traceback" not in result.stderr
+
 

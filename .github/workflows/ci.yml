@@ -65,8 +65,8 @@ jobs:
         run: |
           set -euo pipefail
           pytest tests/ -q -rs --cov=nomosguard --cov-branch --cov-report=term-missing --cov-fail-under=100 | tee full-test-coverage.log
-          if grep -Eq '(^|[[:space:]])[1-9][0-9]* skipped' full-test-coverage.log; then
-            echo "::error::The mandatory Linux suite skipped at least one test"
+          if grep -Eq '(^|[[:space:]])[1-9][0-9]* (skipped|xfailed)' full-test-coverage.log; then
+            echo "::error::The mandatory Linux suite skipped or xfailed at least one test"
             exit 1
           fi
 

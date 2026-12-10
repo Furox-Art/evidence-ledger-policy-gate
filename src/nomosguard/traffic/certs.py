@@ -81,9 +81,24 @@ def _run(argv: Sequence[str], *, runner: Runner | None = None, what: str) -> str
     return completed.stdout or ""
 
 
+def _clear_output_link(path: Path) -> None:
+    """Unlink a planted symlink at an openssl output path.
+
+    OpenSSL opens its ``-out`` target following symlinks; removing the
+    link itself (never its target) keeps generation inside the PKI tree.
+    """
+    if path.is_symlink():
+        path.unlink()
+
+
 def _write_private(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    # Never write through a planted symlink/hardlink alias: unlink the
+    # link (or the previous regular file being replaced) and create the
+    # private file exclusively.
+    if path.is_symlink() or path.exists():
+        path.unlink()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     fd = os.open(path, flags, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
@@ -157,12 +172,14 @@ class CertificateAuthority:
             "subjectKeyIdentifier = hash\n"
             "authorityKeyIdentifier = keyid:always\n",
         )
+        _clear_output_link(self.key_path)
         _run(
             [openssl, "genpkey", "-algorithm", "EC", "-pkeyopt",
              "ec_paramgen_curve:prime256v1", "-out", str(self.key_path)],
             runner=self._runner,
             what="CA key generation",
         )
+        _clear_output_link(self.cert_path)
         _run(
             [openssl, "req", "-x509", "-new", "-key", str(self.key_path),
              "-days", str(CA_DAYS), "-subj", f"/CN={CA_CN}",
@@ -204,6 +221,7 @@ class CertificateAuthority:
 
             self.leaf_dir.mkdir(parents=True, exist_ok=True)
             if not key_path.is_file():
+                _clear_output_link(key_path)
                 _run(
                     [_openssl(), "genpkey", "-algorithm", "EC", "-pkeyopt",
                      "ec_paramgen_curve:prime256v1", "-out", str(key_path)],
@@ -238,6 +256,7 @@ class CertificateAuthority:
                 # OpenSSL needs a writable serial file; keep it out of the CA
                 # directory so concurrent proxies cannot share one counter.
                 serial_path = Path(tmp) / "ca.srl"
+                _clear_output_link(csr_path)
                 _run(
                     [_openssl(), "req", "-new", "-key", str(key_path),
                      "-subj", f"/CN={host[:64]}", "-config", str(leaf_conf),
@@ -245,6 +264,7 @@ class CertificateAuthority:
                     runner=self._runner,
                     what=f"CSR generation for {host}",
                 )
+                _clear_output_link(cert_path)
                 _run(
                     [_openssl(), "x509", "-req", "-in", str(csr_path),
                      "-CA", str(self.cert_path), "-CAkey", str(self.key_path),
@@ -268,19 +288,33 @@ class CertificateAuthority:
         return f"IP:{address.compressed}"
 
     def remove(self) -> None:
-        """Delete CA and leaf material. Trust removal is a separate act."""
-        for path in sorted(self.root.rglob("*"), reverse=True):
-            if path.is_dir() and not path.is_symlink():
-                path.rmdir()
-            else:
-                path.unlink()
-        if self.root.exists():
-            try:
-                self.root.rmdir()
-            except OSError:
-                # Another writer may still hold a file open; removal is
-                # best-effort and the caller re-checks existence.
-                pass
+        """Delete CA and leaf material. Trust removal is a separate act.
+
+        The walk never follows symlinks: a planted link inside the PKI
+        tree (or the root itself being a symlink) removes the link, not
+        its target's contents.
+        """
+        root = self.root
+        if root.is_symlink():
+            root.unlink()
+            return
+        if not root.exists():
+            return
+        for dirpath, dirnames, filenames in os.walk(root, topdown=False):
+            for name in filenames:
+                (Path(dirpath) / name).unlink()
+            for name in dirnames:
+                child = Path(dirpath) / name
+                if child.is_symlink():
+                    child.unlink()
+                else:
+                    child.rmdir()
+        try:
+            root.rmdir()
+        except OSError:
+            # Another writer may still hold a file open; removal is
+            # best-effort and the caller re-checks existence.
+            pass
 
 
 # -- trust-store installation -------------------------------------------------
@@ -301,7 +335,26 @@ def install_trust(
     platform: str | None = None,
     ca: CertificateAuthority | None = None,
 ) -> tuple[bool, str]:
-    """Install the CA into the user/system trust store and verify it."""
+    """Install the CA into the user/system trust store and verify it.
+
+    Runner transport failures (missing executable, timeout) are reported
+    as ``(False, detail)`` like non-zero exits — never raised raw.
+    """
+    try:
+        return _install_trust_inner(
+            cert_path, runner=runner, platform=platform, ca=ca
+        )
+    except (OSError, subprocess.SubprocessError, CertificateError) as exc:
+        return False, f"trust installation failed: {exc}"
+
+
+def _install_trust_inner(
+    cert_path: str | Path,
+    *,
+    runner: Runner | None = None,
+    platform: str | None = None,
+    ca: CertificateAuthority | None = None,
+) -> tuple[bool, str]:
     cert = Path(cert_path)
     platform = platform or sys.platform
     run = runner or _default_runner
@@ -355,7 +408,26 @@ def uninstall_trust(
     platform: str | None = None,
     ca: CertificateAuthority | None = None,
 ) -> tuple[bool, str]:
-    """Remove the CA from the trust store and verify it is no longer trusted."""
+    """Remove the CA from the trust store and verify it is no longer trusted.
+
+    Runner transport failures are reported as ``(False, detail)`` like
+    non-zero exits — never raised raw.
+    """
+    try:
+        return _uninstall_trust_inner(
+            cert_path, runner=runner, platform=platform, ca=ca
+        )
+    except (OSError, subprocess.SubprocessError, CertificateError) as exc:
+        return False, f"trust removal failed: {exc}"
+
+
+def _uninstall_trust_inner(
+    cert_path: str | Path,
+    *,
+    runner: Runner | None = None,
+    platform: str | None = None,
+    ca: CertificateAuthority | None = None,
+) -> tuple[bool, str]:
     cert = Path(cert_path)
     platform = platform or sys.platform
     run = runner or _default_runner
