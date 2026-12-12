@@ -496,6 +496,28 @@ class TestDirectPaths:
         proxy.serve_tunnel(tls, "api.test", 443)
         assert proxy.captures == []
 
+    def test_serve_tunnel_fails_closed_when_recording_fails(self, watch_ca):
+        proxy = TrafficProxy(watch_ca, ledger=EvidenceLedger())
+        sent: list[bytes] = []
+        body = b'{"messages": []}'
+        raw = (
+            b"POST /v1/messages HTTP/1.1\r\nHost: api.test\r\n"
+            b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
+        )
+        tls = types.SimpleNamespace(
+            makefile=lambda mode: io.BytesIO(raw),
+            sendall=sent.append,
+        )
+
+        def boom(*args: object) -> object:
+            raise OSError("disk full")
+
+        proxy.record = boom  # type: ignore[method-assign]
+        proxy.serve_tunnel(tls, "api.test", 443)
+        assert proxy.last_upstream_error == "ledger record failed: disk full"
+        assert sent and b"502" in sent[0] and b"ledger record failed" in sent[0]
+        assert proxy.captures == []
+
     def test_record_without_a_ledger_path_is_still_appended(self, watch_ca):
         proxy = TrafficProxy(watch_ca, ledger=EvidenceLedger())
         request = TrafficRequest(

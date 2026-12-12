@@ -8,7 +8,7 @@ from nomosguard import mcp_server
 from nomosguard.rules import DerivationBudgetError, RuleEngine
 
 
-def _boom(self) -> dict:  # noqa: ANN001 - monkeypatched bound method shape
+def _boom(self) -> dict:
     raise DerivationBudgetError("safety budget exceeded")
 
 

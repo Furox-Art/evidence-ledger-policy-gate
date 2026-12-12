@@ -130,6 +130,20 @@ class TestIngestFile:
             assert result.rejected[0]["line"] == 1
             assert "not valid JSON" in result.rejected[0]["reason"]
 
+    def test_over_deep_payload_rejected_by_ledger_without_crashing_the_batch(self):
+        with tempfile.TemporaryDirectory() as td:
+            deep = "[" * 600 + "]" * 600
+            path = self._write(
+                Path(td),
+                '{"agent": "a", "tool": "t", "args": {"n": ' + deep + '}}\n'
+                '{"agent": "b", "tool": "u"}\n',
+            )
+            ledger = EvidenceLedger()
+            result = ingest_toolcall_jsonl(ledger, path)
+            assert result.accepted == 1
+            assert result.rejected[0]["line"] == 1
+            assert "nesting depth" in result.rejected[0]["reason"]
+
     def test_blank_lines_skipped(self):
         with tempfile.TemporaryDirectory() as td:
             path = self._write(
@@ -337,3 +351,16 @@ class TestCliLogKinds:
                 "--ledger-digest", "sha256:" + "0" * 64,
             ]) == 2
             assert "about to be created" in capsys.readouterr().err
+
+    def test_malformed_claim_value_fails_closed_at_derivation(self, monkeypatch, capsys):
+        from nomosguard.ingest.cli import main
+        from nomosguard.rules import ClaimValueError, RuleEngine
+
+        def refuse(self, ledger):
+            raise ClaimValueError("field 'port' must be an integer, got True")
+
+        monkeypatch.setattr(RuleEngine, "add_facts_from_ledger", refuse)
+        with tempfile.TemporaryDirectory() as td:
+            log = self._log(td, '{"agent": "a", "tool": "t"}\n')
+            assert main([str(log)]) == 2
+            assert "malformed claim" in capsys.readouterr().err
