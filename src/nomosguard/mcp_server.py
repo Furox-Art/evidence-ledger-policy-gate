@@ -37,10 +37,11 @@ from .ledger import (
 from .ledger_lock import append_locked, ledger_lock
 from .ledger_wal import WalError
 from .policy_security import containment_policy_rules
-from .rules import ClaimValueError, Rule, RuleDefinitionError, RuleEngine
+from .rules import ClaimValueError, DerivationBudgetError, Rule, RuleDefinitionError, RuleEngine
 from .rules_security import security_rules
 
 importlib.import_module("nomosguard.facts_security")  # registers security extractors
+importlib.import_module("nomosguard.temporal_bridge")  # registers temporal extractors
 
 # MCP protocol constants
 JSONRPC_VERSION = "2.0"
@@ -120,10 +121,12 @@ class NomosGuardSession:
 
     This class is the SDK boundary: `decide`, `derive_paths` and
     `explain` return a *result*, never a control-flow surprise. The gate
-    raises `GateDenied` when it refuses to invent a decision, and a
-    malformed rule set raises `RuleDefinitionError` — both are caught
-    here and converted to a fail-closed result, so an agent that only
-    knows how to read a GateResult cannot be crashed by one.
+    raises `GateDenied` when it refuses to invent a decision, a
+    malformed rule set raises `RuleDefinitionError`, and a derivation
+    that exceeds the safety budget raises `DerivationBudgetError` —
+    all are caught here and converted to a fail-closed result, so an
+    agent that only knows how to read a GateResult cannot be crashed
+    by one.
     """
 
     def __init__(
@@ -276,7 +279,7 @@ class NomosGuardSession:
         if refresh:
             try:
                 self._refresh_ledger()
-            except (LedgerFileError, OSError) as exc:
+            except (LedgerFileError, OSError, UnicodeError) as exc:
                 return self._denied(f"ledger reload failed: {exc}")
         try:
             engine = RuleEngine(rules=self.rules)
@@ -298,6 +301,8 @@ class NomosGuardSession:
             result = gate.evaluate_with_fallback(engine)
         except GateDenied as exc:
             return self._denied(str(exc))
+        except DerivationBudgetError as exc:
+            return self._denied(f"derivation budget exceeded: {exc}")
         result["denied"] = False
         result["ledger_verified"] = self.ledger.verify()[0]
         return result
@@ -371,7 +376,7 @@ class NomosGuardSession:
                 accepted += 1
             except UnevidencedClaimError as exc:
                 rejected.append({"index": i, "reason": str(exc)})
-            except (LedgerFileError, WalError, OSError) as exc:
+            except (LedgerFileError, WalError, OSError, UnicodeError) as exc:
                 # LedgerLockError is an OSError; LedgerFileError/WalError
                 # are persistence refusals. The claim is NOT on disk — so
                 # it is not accepted, and memory does not advance.
@@ -398,7 +403,7 @@ class NomosGuardSession:
             entry = self._append_claim(claim)
         except UnevidencedClaimError as exc:
             return {"accepted": False, "reason": str(exc)}
-        except (LedgerFileError, WalError, OSError) as exc:
+        except (LedgerFileError, WalError, OSError, UnicodeError) as exc:
             return {"accepted": False, "reason": f"ledger persistence failed: {exc}"}
         return {
             "accepted": True,
@@ -416,7 +421,7 @@ class NomosGuardSession:
         """
         try:
             self._refresh_ledger()
-        except (LedgerFileError, OSError) as exc:
+        except (LedgerFileError, OSError, UnicodeError) as exc:
             return {
                 "derived_facts": [],
                 "rules_fired": {},
@@ -450,7 +455,18 @@ class NomosGuardSession:
                 "denied": True,
                 "reason": f"uninterpretable claim: {exc}",
             }
-        summary = engine.derive()
+        try:
+            summary = engine.derive()
+        except DerivationBudgetError as exc:
+            return {
+                "derived_facts": [],
+                "rules_fired": {},
+                "trace": [],
+                "unknown_claim_kinds": {},
+                "ledger_verified": self.ledger.verify()[0],
+                "denied": True,
+                "reason": f"derivation budget exceeded: {exc}",
+            }
         return {
             "derived_facts": [str(f) for f in engine.facts],
             "rules_fired": summary["rules_fired"],
@@ -478,7 +494,7 @@ class NomosGuardSession:
         """
         try:
             self._refresh_ledger()
-        except (LedgerFileError, OSError) as exc:
+        except (LedgerFileError, OSError, UnicodeError) as exc:
             return {
                 "summary": f"Ledger: refused — reload failed ({exc})",
                 "ledger_verified": self.ledger.verify()[0],
@@ -520,7 +536,21 @@ class NomosGuardSession:
                 "reason": f"uninterpretable claim: {exc}",
             }
         base_fact_count = len(engine.facts)
-        summary = engine.derive()
+        try:
+            summary = engine.derive()
+        except DerivationBudgetError as exc:
+            lines = [
+                f"Ledger: {detail}",
+                "Facts: refused — derivation budget exceeded",
+                f"Gate decision: {decision['decision']} ({decision['reason']})",
+            ]
+            return {
+                "summary": "\n".join(lines),
+                "ledger_verified": ok,
+                "decision": decision["decision"],
+                "denied": True,
+                "reason": f"derivation budget exceeded: {exc}",
+            }
         lines = [
             f"Ledger: {detail}",
             f"Base facts: {base_fact_count}",

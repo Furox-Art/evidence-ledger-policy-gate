@@ -48,7 +48,7 @@ and the transcript is tamper-evident.
 
 Early development — see [VISION.md](VISION.md) for the architecture,
 scope, and first-release boundary. The core (evidence ledger, rule
-engine, policy gate) is implemented with 1523 tests and a
+engine, policy gate) is implemented with 1526 tests and a
 reproducible demo scenario, real log ingestion, and a measured benchmark corpus.
 
 Coverage is a Linux gate: CI enforces 100% statement and branch coverage there and
@@ -219,11 +219,11 @@ Committed samples: `examples/sample_toolcalls.jsonl`,
 # consumer install from PyPI
 pip install evidence-ledger-policy-gate
 # editable install from this checkout (development)
-pip install -e .
+pip install -e ".[dev]"
 python -m nomosguard.demo    # committed scenario: derivation + BLOCK
 python -m nomosguard.demo_e2e  # one incident through every deterministic layer
                                 # (+ stage 8: each failure mode triggered, not promised)
-pytest tests/                # 1523 tests incl. security + adversarial suites
+pytest tests/                # 1526 tests incl. security + adversarial suites
 python -m nomosguard.benchmark.run_suite_main          # tool-call corpus (11 scenarios)
 python -m nomosguard.benchmark.security_main           # security corpus (5 scenarios)
 ```

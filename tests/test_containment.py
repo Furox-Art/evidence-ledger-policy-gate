@@ -67,7 +67,8 @@ class TestRender:
             "subject": "x", "decision": "NOT_A_DECISION",
             "policy_rule": "p", "chain": [],
         }]
-        assert render_commands(result) == []
+        with pytest.raises(ValueError, match="unknown gate decisions"):
+            render_commands(result)
 
 
 class TestExecutor:

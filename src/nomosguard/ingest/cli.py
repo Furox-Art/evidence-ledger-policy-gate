@@ -30,7 +30,7 @@ from ..gate import Decision, PolicyGate, PolicyRule
 from ..ledger import EvidenceLedger, LedgerFileError
 from ..mcp_server import _writable_ledger_target
 from ..policy import PolicyConfigError
-from ..rules import Rule, RuleEngine
+from ..rules import ClaimValueError, Rule, RuleEngine
 from .toolcall_jsonl import IngestError, ingest_toolcall_jsonl
 
 
@@ -218,8 +218,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ledger persisted to {ledger_path}")
 
     engine = RuleEngine(rules=rules)
-    engine.add_facts_from_ledger(ledger)
-    derivation = engine.derive()
+    try:
+        engine.add_facts_from_ledger(ledger)
+        derivation = engine.derive()
+    except ClaimValueError as exc:
+        print(f"FATAL: ledger contains a malformed claim: {exc}", file=sys.stderr)
+        return 2
 
     print("\n=== Derivation ===")
     print(json.dumps(derivation, indent=2, default=str))

@@ -128,11 +128,13 @@ def render_commands(gate_result: dict[str, Any]) -> list[ContainmentCommand]:
     plan an operator reviews.
     """
     commands: list[ContainmentCommand] = []
+    unknown_decisions: list[str] = []
     for d in gate_result.get("all_decisions", []):
         try:
             decision = Decision(d["decision"])
         except ValueError:
-            continue  # decisions without a template are reported, not acted on
+            unknown_decisions.append(str(d.get("decision")))
+            continue  # collected below: unknown decisions are never silently dropped
         templates = TEMPLATES.get(decision, [])
         for t in templates:
             subject = _validated_subject(d.get("subject", ""))
@@ -151,6 +153,10 @@ def render_commands(gate_result: dict[str, Any]) -> list[ContainmentCommand]:
                     undo=tuple(undo) if undo else None,
                 )
             )
+    if unknown_decisions:
+        raise ValueError(
+            f"unknown gate decisions cannot be rendered as containment commands: {unknown_decisions}"
+        )
     return commands
 
 

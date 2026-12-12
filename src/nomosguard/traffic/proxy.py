@@ -377,7 +377,16 @@ class TrafficProxy:
             payload = build_claim_payload(
                 request, classification, session_id=self.session_id
             )
-            capture = self.record(request, classification, payload)
+            try:
+                capture = self.record(request, classification, payload)
+            except (OSError, ValueError) as exc:
+                # Recording is the evidence trail: a persistence failure must
+                # fail closed and stay visible, never silently drop the attempt.
+                self.last_upstream_error = f"ledger record failed: {exc}"
+                tls.sendall(
+                    self._json_response(502, {"error": "ledger record failed"})
+                )
+                return
             if capture.blocked:
                 response = self._json_response(
                     403,
