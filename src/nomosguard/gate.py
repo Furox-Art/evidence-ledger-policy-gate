@@ -155,12 +155,15 @@ class PolicyGate:
         # Collect facts per (policy rule, subject), UNIONING sources across
         # every fact that matches — a subject may derive the same relation
         # through several independent chains, and the evidence base is the
-        # union of all of them, never just the first one seen.
+        # union of all of them, never just the first one seen. Rules are
+        # indexed by relation once per decide() so facts only visit rules
+        # that can match their relation.
+        rules_by_relation: dict[str, list[tuple[int, Any]]] = {}
+        for idx, policy in enumerate(self.policy_rules):
+            rules_by_relation.setdefault(policy.match_relation, []).append((idx, policy))
         grouped: dict[tuple[int, str], list[Fact]] = {}
         for fact in engine.facts:
-            for idx, policy in enumerate(self.policy_rules):
-                if fact.relation != policy.match_relation:
-                    continue
+            for idx, policy in rules_by_relation.get(fact.relation, ()):  # already relation-filtered
                 if policy.match_object is not None and fact.object != policy.match_object:
                     continue
                 grouped.setdefault((idx, fact.subject), []).append(fact)
