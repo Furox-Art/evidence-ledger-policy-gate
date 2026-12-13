@@ -677,3 +677,13 @@ class TestFieldScopedMatching:
         line = "EventID=1234 unrelated 4625 text"
         assert match_signature(line, loose)
         assert not match_signature(line, scoped)
+
+    def test_match_all_field_scoped_captures_field_value_and_groups(self):
+        sig = Signature(
+            id="NG-TF11", title="t",
+            detection=(("field:eventid", r"(4625)"),),
+        )
+        matches = match_all(["Windows EventID=4625 audit failure"], [sig])
+        assert len(matches) == 1
+        # Field value first, then the whole-line value-pattern group.
+        assert matches[0].captured == ("4625", "4625")

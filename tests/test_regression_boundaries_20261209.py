@@ -1003,6 +1003,18 @@ def test_captures_for_skips_missing_field_value() -> None:
     assert _captures_for("a needle line", sig) == ()
 
 
+def test_captures_for_collects_field_value_and_pattern_groups() -> None:
+    from nomosguard.signatures import Signature, _captures_for
+
+    sig = Signature(
+        id="T-2", title="t", level="low",
+        detection=(("field:eventid", r"(4625)"), (r"src=(\S+)", "failed")),
+    )
+    assert _captures_for("EventID=4625 failed src=10.0.0.1", sig) == (
+        "4625", "4625", "10.0.0.1",
+    )
+
+
 def test_temporal_negative_window_never_fires() -> None:
     from nomosguard.temporal import TemporalRule, evaluate_temporal
 
