@@ -204,7 +204,9 @@ class Match:
 # -- the matcher --------------------------------------------------------------
 
 
-def _pair_matches(line: str, pair: tuple[str, str]) -> bool:
+def _pair_match(
+    line: str, pair: tuple[str, str], collect: bool
+) -> tuple[bool, tuple[str, ...]]:
     """Whether one (field_pattern, value_pattern) pair matches `line`.
 
     Two modes, chosen EXPLICITLY by the field pattern's prefix:
@@ -234,12 +236,32 @@ def _pair_matches(line: str, pair: tuple[str, str]) -> bool:
         field_name = field_pattern[len("field:"):]
         value = _extract_field_value(line, field_name)
         if value is None:
-            return False  # the field does not appear in this line
-        return bool(re.search(value_pattern, value))
+            return False, ()  # the field does not appear in this line
+        if not re.search(value_pattern, value):
+            return False, ()
+        if not collect:
+            return True, ()
+        captured = [value]
+        for pattern in (field_pattern, value_pattern):
+            m = re.search(pattern, line)
+            if m is not None and m.groups():
+                captured.extend(m.groups())
+        return True, tuple(captured)
     # loose: both patterns appear somewhere in the line
-    return bool(re.search(field_pattern, line)) and bool(
-        re.search(value_pattern, line)
-    )
+    field_match = re.search(field_pattern, line)
+    if field_match is None:
+        return False, ()
+    value_match = re.search(value_pattern, line)
+    if value_match is None:
+        return False, ()
+    if not collect:
+        return True, ()
+    captured = []
+    if field_match.groups():
+        captured.extend(field_match.groups())
+    if value_match.groups():
+        captured.extend(value_match.groups())
+    return True, tuple(captured)
 
 
 # Field-value extraction shapes our logs actually use. Format STRINGS
@@ -279,15 +301,31 @@ def match_signature(line: str, sig: Signature) -> bool:
     Deterministic: a pure function of (line, sig) over ``re``. No
     scoring, no thresholds, no fuzziness.
     """
+    return _match_with_captures(line, sig, collect=False) is not None
+
+
+def _match_with_captures(
+    line: str, sig: Signature, *, collect: bool
+) -> tuple[str, ...] | None:
+    """Matched captures for one line, or None when the signature does not fire.
+
+    Detection pairs are evaluated once: their regex match objects feed
+    both the conjunction decision and the capture groups, instead of
+    re-searching every pattern a second time for a fired line.
+    """
     if not sig.detection:
-        return False
+        return None
+    captured: list[str] = []
     for pair in sig.detection:
-        if not _pair_matches(line, pair):
-            return False
+        matched, pair_captures = _pair_match(line, pair, collect)
+        if not matched:
+            return None
+        captured.extend(pair_captures)
     for pair in sig.filter:
-        if _pair_matches(line, pair):
-            return False
-    return True
+        matched, _ = _pair_match(line, pair, False)
+        if matched:
+            return None
+    return tuple(captured)
 
 
 def _captures_for(line: str, sig: Signature) -> tuple[str, ...]:
@@ -327,12 +365,13 @@ def match_all(
     matches: list[Match] = []
     for sig in sigs:
         for line in lines:
-            if match_signature(line, sig):
+            captured = _match_with_captures(line, sig, collect=True)
+            if captured is not None:
                 matches.append(
                     Match(
                         signature_id=sig.id,
                         line=line,
-                        captured=_captures_for(line, sig),
+                        captured=captured,
                     )
                 )
     return matches
