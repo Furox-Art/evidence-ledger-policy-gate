@@ -168,6 +168,18 @@ class PolicyGate:
                     continue
                 grouped.setdefault((idx, fact.subject), []).append(fact)
 
+        # The same fact can land in several rule groups; its derivation
+        # chain is identical in each, so build it once per decide() call.
+        chain_cache: dict[int, tuple[str, ...]] = {}
+
+        def _chain_for(fact: Fact) -> tuple[str, ...]:
+            key = id(fact)
+            cached = chain_cache.get(key)
+            if cached is None:
+                cached = tuple(self._build_chain(fact, engine, trace_index))
+                chain_cache[key] = cached
+            return cached
+
         for (idx, subject), facts in sorted(grouped.items()):
             policy = self.policy_rules[idx]
             # Union of every source kind backing any fact for this subject
@@ -177,7 +189,7 @@ class PolicyGate:
             missing = tuple(k for k in policy.requires if k not in present)
             chain: list[str] = []
             for f in facts:
-                chain.extend(self._build_chain(f, engine, trace_index))
+                chain.extend(_chain_for(f))
             decisions.append(
                 GateDecision(
                     decision=policy.decision,
