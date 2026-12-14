@@ -146,12 +146,6 @@ class PolicyGate:
         """
         decisions: list[GateDecision] = []
 
-        # One shared trace index for every _build_chain call below: rescanning
-        # the whole derivation trace per fact made decide() quadratic.
-        trace_index: dict[str, list[dict[str, Any]]] = {}
-        for step in getattr(engine, "derivation_trace", []):
-            trace_index.setdefault(step["derived"], []).append(step)
-
         # Collect facts per (policy rule, subject), UNIONING sources across
         # every fact that matches — a subject may derive the same relation
         # through several independent chains, and the evidence base is the
@@ -167,6 +161,15 @@ class PolicyGate:
                 if policy.match_object is not None and fact.object != policy.match_object:
                     continue
                 grouped.setdefault((idx, fact.subject), []).append(fact)
+
+        # One shared trace index for every _build_chain call below: rescanning
+        # the whole derivation trace per fact made decide() quadratic. Built
+        # lazily: with no matching facts there are no chains to build and a
+        # large derivation trace would be indexed for nothing.
+        trace_index: dict[str, list[dict[str, Any]]] = {}
+        if grouped:
+            for step in getattr(engine, "derivation_trace", []):
+                trace_index.setdefault(step["derived"], []).append(step)
 
         # The same fact can land in several rule groups; its derivation
         # chain is identical in each, so build it once per decide() call.
