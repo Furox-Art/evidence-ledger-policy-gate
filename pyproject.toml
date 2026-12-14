@@ -65,8 +65,8 @@ testpaths = ["tests"]
 branch = true
 
 [tool.coverage.report]
-# `coverage run --source=src/nomosguard -m pytest` reports 5064 statements and
-# 1588 branches, 0 missed (1526 tests) on CPython 3.11/3.12/3.13, but nothing
+# `coverage run --source=src/nomosguard -m pytest` reports 5117 statements and
+# 1612 branches, 0 missed (1531 tests) on CPython 3.11/3.12/3.13, but nothing
 # enforced it. Recording the floor makes a plain `coverage report` fail when
 # the floor is not met.
 fail_under = 100
