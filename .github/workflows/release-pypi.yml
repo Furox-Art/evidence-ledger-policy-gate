@@ -121,7 +121,7 @@ jobs:
           # --no-deps applies to the wheel only: it proves nomosguard itself
           # needs nothing beyond the stdlib. pytest then brings its own deps.
           /tmp/clean/bin/pip install --quiet --no-deps dist/*.whl
-          /tmp/clean/bin/pip install --quiet pytest pytest-cov
+          /tmp/clean/bin/pip install -c constraints.txt --quiet pytest pytest-cov
           # zero runtime dependencies: prove the installed package runs on stdlib alone
           /tmp/clean/bin/python -c "import nomosguard; assert nomosguard.__version__ == '$PKG_VER', nomosguard.__version__; print('import OK', nomosguard.__version__)"
           /tmp/clean/bin/python -m nomosguard.demo > /dev/null && echo "demo OK"
